@@ -265,10 +265,10 @@ func (w *webChecker) checkTLS(hop *webHop, host string) {
 		!(strings.HasPrefix(name, "TLS_ECDHE_") && (strings.Contains(name, "_GCM_") || strings.Contains(name, "CHACHA20"))) {
 		w.addTLS("tls-cipher", SeverityWarning, stdTLS, fmt.Sprintf("Negotiated %s, which isn't a forward-secret AEAD cipher.", name))
 	}
-	// A warning rather than information, because traffic recorded today can be decrypted once there's a large enough
-	// quantum computer, and most of the sites sampled already use it. It isn't a failure, since nothing is broken yet.
+	// A failure, because traffic recorded today can be decrypted once there's a large enough quantum computer, and
+	// browsers and most of the sites sampled already use it, so there's little reason left not to.
 	if state.CurveID != tls.X25519MLKEM768 {
-		w.addTLS("tls-post-quantum", SeverityWarning, stdPostQuantum, "Doesn't use post-quantum key exchange (X25519MLKEM768), so traffic recorded today could be decrypted by a future quantum computer.")
+		w.addTLS("tls-post-quantum", SeverityFailure, stdPostQuantum, "Doesn't use post-quantum key exchange (X25519MLKEM768), so traffic recorded today could be decrypted by a future quantum computer.")
 	}
 	w.checkCertificate(state, host)
 }

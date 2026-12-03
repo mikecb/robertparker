@@ -105,7 +105,7 @@ A parked domain is one with no mail servers whose SPF authorizes no senders. DAN
 | `tls-handshake` | The TLS connection works |
 | `tls-version` | TLS 1.2 or later, noting 1.2 as information |
 | `tls-cipher` | A forward-secret AEAD cipher |
-| `tls-post-quantum` | X25519MLKEM768 key exchange. A warning without it, since recorded traffic could be decrypted later |
+| `tls-post-quantum` | X25519MLKEM768 key exchange. A failure without it, since recorded traffic could be decrypted later |
 | `tls-expiry` | Not expired, or in the last tenth of its lifetime |
 | `tls-hostname` | The certificate is valid for the host |
 | `tls-chain` | The certificate chains to a trusted root |
