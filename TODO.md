@@ -39,7 +39,6 @@ What's done is described in the [docs](README.md#docs). Checks marked *(intrusiv
 
 ## TLS
 - [ ] Revocation, through CRLs or OCSP, without requiring OCSP stapling.
-- [ ] Make missing post-quantum key exchange a failure, not a warning, as adoption grows.
 - [ ] Heartbleed, ROBOT, and similar *(intrusive)*.
 
 ## Web
