@@ -9,7 +9,6 @@ What's done is described in the [docs](README.md#docs). Checks marked *(intrusiv
 
 ## Lookalikes
 - [ ] Registration data for TLDs without RDAP, like `.io`, `.co`, `.de`, and `.us`. Likely WHOIS.
-- [ ] Have `-watch` resume where it stopped, rather than at the end of each log.
 - [ ] Read certificate logs without names tiles, including RFC 6962 logs. Full entries cost over 20 times the bandwidth.
 - [ ] Rank names under private suffixes like `pages.dev`, which are all `unknown` now.
 - [ ] A better sign than a recent registration for certificate log matches, since new certificates lean towards new domains anyway.

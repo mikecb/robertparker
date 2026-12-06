@@ -515,3 +515,80 @@ func TestCTSightings(t *testing.T) {
 		t.Errorf("got %+v", got[0])
 	}
 }
+
+// A log starts where Resume says, rather than at its end, so nothing in between is missed.
+func TestCTResumes(t *testing.T) {
+	l := newFakeLog(t, 512)
+	r := l.reader()
+	r.Resume = func(log robertparker.CTLog) (int64, bool) { return 300, log.URL == l.server.URL }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var seen []string
+	r.Names(ctx, func(s robertparker.Sighting) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.HasPrefix(s.Name, "www.") {
+			seen = append(seen, s.Name)
+		}
+		if len(seen) == 212 {
+			cancel()
+		}
+	})
+	if len(seen) != 212 || seen[0] != "n300.example" || seen[211] != "n511.example" {
+		t.Errorf("got %d names, from %q", len(seen), seen[:min(1, len(seen))])
+	}
+}
+
+// The checkpoint only moves past an entry once all of its names, and everything before it, have been dealt with.
+func TestCTCheckpoints(t *testing.T) {
+	l := newFakeLog(t, 512)
+	r := l.reader()
+	r.Resume = func(robertparker.CTLog) (int64, bool) { return 300, true }
+	var mu sync.Mutex
+	var told []int64
+	r.Checkpoint = func(log robertparker.CTLog, next int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, next)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var held func()
+	count := 0
+	done := make(chan struct{})
+	go r.Names(ctx, func(s robertparker.Sighting) {
+		if s.Done == nil {
+			t.Error("no Done")
+			return
+		}
+		if s.Name == "n310.example" {
+			held = s.Done // Dealt with later, as a match being ranked would be.
+		} else {
+			s.Done()
+		}
+		if count++; count == 2*212 {
+			close(done)
+		}
+	})
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("didn't see every name")
+	}
+	last := func() int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(told) == 0 {
+			return -1
+		}
+		return told[len(told)-1]
+	}
+	if got := last(); got != 310 {
+		t.Errorf("checkpoint at %d while entry 310 is still being dealt with, want 310", got)
+	}
+	held()
+	if got := last(); got != 512 {
+		t.Errorf("checkpoint at %d once everything's dealt with, want 512", got)
+	}
+}

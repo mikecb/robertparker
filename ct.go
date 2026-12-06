@@ -65,12 +65,26 @@ type Sighting struct {
 	Name   string    //The name.
 	Seen   time.Time //When, if it's known.
 	Source string    //Where, if it's known.
+
+	// Done, if it's set, is to be called once the name has been dealt with, which tells the source how far it could start
+	// again from without missing anything. BrandMatcher.Find calls it once every match the name made has been received
+	// from its channel.
+	Done func()
 }
 
 // CTReader follows Certificate Transparency logs.
 type CTReader struct {
 	Report  func(log string, err error) //Told about problems that it works around. It can be nil.
 	Started func(log CTLog)             //Told about each log it starts following. It can be nil.
+
+	// Resume, if it's set, says where to start following a log: the index of the first entry to read. A log it doesn't
+	// know, or a position past the end of the log, starts at the end.
+	Resume func(log CTLog) (next int64, ok bool)
+
+	// Checkpoint, if it's set, is told how far each log has been dealt with: every name on every entry before next has
+	// had its Done called. Starting from there with Resume misses nothing, though names after it that were dealt with
+	// already are sent again. Without Checkpoint, sightings have no Done.
+	Checkpoint func(log CTLog, next int64)
 
 	// These are for testing, and default to the real thing.
 	List    string           //Where to get the list of logs.
@@ -238,13 +252,28 @@ func (r *CTReader) tail(ctx context.Context, log CTLog, emit func(Sighting)) err
 		return err
 	}
 	next, waiting := size, r.now()
+	if r.Resume != nil {
+		if at, ok := r.Resume(log); ok && at >= 0 && at < size {
+			next = at
+		}
+	}
+	var progress *ctProgress
+	if r.Checkpoint != nil {
+		progress = &ctProgress{log: log, tell: r.Checkpoint, pending: map[int64]int{}, read: next, told: next}
+	}
 	read := func(tile, width int64, body []byte) {
 		entries, bad := parseNamesTile(body, log)
 		if bad > 0 {
 			r.report(log.Name, fmt.Errorf("%d unreadable entries in tile %d", bad, tile))
 		}
-		for _, entry := range entries[min(next%ctTileWidth, int64(len(entries))):] {
+		first := min(next%ctTileWidth, int64(len(entries)))
+		for i, entry := range entries[first:] {
+			index := tile*ctTileWidth + first + int64(i)
+			progress.add(index, len(entry))
 			for _, s := range entry {
+				if progress != nil {
+					s.Done = progress.done(index)
+				}
 				emit(s)
 			}
 		}
@@ -252,6 +281,7 @@ func (r *CTReader) tail(ctx context.Context, log CTLog, emit func(Sighting)) err
 			width = ctTileWidth
 		}
 		next, waiting = tile*ctTileWidth+width, r.now()
+		progress.readTo(next)
 	}
 	for {
 		for next/ctTileWidth < size/ctTileWidth {
@@ -453,5 +483,77 @@ func (r *CTReader) Names(ctx context.Context, emit func(Sighting)) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+}
+
+// ctProgress tracks how far a log has been dealt with: the first entry with a name that hasn't been, or else the entry
+// after the last one read. Names are dealt with in any order, so the position only moves past an entry once every name
+// on it and before it has been.
+type ctProgress struct {
+	log  CTLog
+	tell func(CTLog, int64)
+
+	mu      sync.Mutex
+	pending map[int64]int //How many names on each entry haven't been dealt with.
+	order   []int64       //The entries in pending, in the order they were read.
+	read    int64         //The entry after the last one read.
+	told    int64         //The last position passed on.
+}
+
+// add notes that an entry with names on it is being sent. A nil ctProgress does nothing, which is when nobody's asked.
+func (p *ctProgress) add(entry int64, names int) {
+	if p == nil || names == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pending[entry] = names
+	p.order = append(p.order, entry)
+}
+
+// done returns what to call when one of an entry's names has been dealt with.
+func (p *ctProgress) done(entry int64) func() {
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		left, ok := p.pending[entry]
+		if !ok {
+			return
+		}
+		if left > 1 {
+			p.pending[entry] = left - 1
+			return
+		}
+		delete(p.pending, entry)
+		p.update()
+	}
+}
+
+// readTo notes that every entry before next has been sent.
+func (p *ctProgress) readTo(next int64) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.read = next
+	p.update()
+}
+
+// update passes on the position if it's moved.
+func (p *ctProgress) update() {
+	for len(p.order) > 0 {
+		if _, waiting := p.pending[p.order[0]]; waiting {
+			break
+		}
+		p.order = p.order[1:]
+	}
+	at := p.read
+	if len(p.order) > 0 {
+		at = p.order[0]
+	}
+	if at != p.told {
+		p.told = at
+		p.tell(p.log, at)
 	}
 }

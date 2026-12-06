@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -378,5 +379,70 @@ func TestRecentKeys(t *testing.T) {
 		if got := add(step.key); got != step.new {
 			t.Errorf("add(%q) = %v, want %v", step.key, got, step.new)
 		}
+	}
+}
+
+// A name is dealt with once each of its matches has been received, so a source knows what it can start again after.
+func TestFindSaysWhenANameIsDealtWith(t *testing.T) {
+	m := robertparker.NewBrandMatcher([]string{"paypal.com", "apple.com"}, nil)
+	var mu sync.Mutex
+	dealt := map[string]bool{}
+	source := func(ctx context.Context, emit func(robertparker.Sighting)) error {
+		for _, name := range []string{"example.net", "paypal-apple.net"} { // No match, then two.
+			emit(robertparker.Sighting{Name: name, Done: func() {
+				mu.Lock()
+				defer mu.Unlock()
+				if dealt[name] {
+					t.Errorf("%s dealt with twice", name)
+				}
+				dealt[name] = true
+			}})
+		}
+		return nil
+	}
+	isDealt := func(name string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return dealt[name]
+	}
+	results := m.Find(context.Background(), source, nil, 1)
+	first := <-results
+	if !isDealt("example.net") {
+		t.Error("a name without a match wasn't dealt with")
+	}
+	if isDealt("paypal-apple.net") {
+		t.Errorf("dealt with after only %+v was received", first.Match)
+	}
+	<-results
+	// Done runs on the worker once the send returns, so it can come just after the receive.
+	if !eventually(func() bool { return isDealt("paypal-apple.net") }) {
+		t.Error("not dealt with once both matches were received")
+	}
+	for range results {
+	}
+}
+
+// A match that's never received leaves its name not dealt with, so it's read again next time rather than lost. Once
+// stopped, a result can still be received, and then the name is dealt with.
+func TestFindDoesNotDealWithWhatItDrops(t *testing.T) {
+	m := robertparker.NewBrandMatcher([]string{"paypal.com"}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	var dealt atomic.Bool
+	source := func(ctx context.Context, emit func(robertparker.Sighting)) error {
+		emit(robertparker.Sighting{Name: "paypal-login.com", Done: func() { dealt.Store(true) }})
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	results := m.Find(ctx, source, func(ctx context.Context, _ *robertparker.BrandMatch) error {
+		cancel() // Stopped while the match is being ranked.
+		return nil
+	}, 1)
+	time.Sleep(10 * time.Millisecond) // Usually long enough for the send to give up, though either way must be right.
+	received := false
+	for r := range results {
+		received = received || r.Match.Brand != ""
+	}
+	if dealt.Load() != received {
+		t.Errorf("dealt with is %v, but the match being received is %v", dealt.Load(), received)
 	}
 }
