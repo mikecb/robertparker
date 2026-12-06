@@ -48,3 +48,8 @@ func ValidKeySet(zone string, keys [][]byte, rrsig []byte, at time.Time) bool {
 	set := rrset{owner: zone, code: typeDNSKEY, records: keys, signatures: []signature{sig}}
 	return set.validate(set.keys(), zone, at).state == signatureValid
 }
+
+// RecentKeys exports recentKeys to the tests.
+func RecentKeys(size int) func(key string) bool {
+	return newRecentKeys(size).add
+}
