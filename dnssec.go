@@ -354,17 +354,12 @@ func (u *uncheckedChain) Error() string { return u.reason }
 type trustChain struct {
 	lookup  *recordLookup
 	parents *parentZones
-	mu      sync.Mutex
-	known   map[string][]dnskeyRecord //Keys that validated, by zone.
+	known   lookupCache[string, []dnskeyRecord] //Keys that validated, by zone.
 }
 
 // delegation validates the DS records of zone, and everything above them, and returns the records.
 func (t *trustChain) delegation(ctx context.Context, zone string) ([]dsRecord, error) {
-	return t.validateDS(ctx, zone, func(ctx context.Context, zone string) ([]dnskeyRecord, error) {
-		t.mu.Lock()
-		defer t.mu.Unlock()
-		return t.findKeys(ctx, zone)
-	})
+	return t.validateDS(ctx, zone, t.findKeys)
 }
 
 // signedDS gets the DS records of zone. A resolver can hand them over without their signature, as happens with cdc.gov and
@@ -433,9 +428,13 @@ func (t *trustChain) validateDS(ctx context.Context, zone string, keysOf func(co
 
 // findKeys returns the keys of a zone above the one being checked, once they're validated. It's called with t.mu held.
 func (t *trustChain) findKeys(ctx context.Context, zone string) ([]dnskeyRecord, error) {
-	if keys, ok := t.known[zone]; ok {
-		return keys, nil
-	}
+	return t.known.get(ctx, zone, func(ctx context.Context) ([]dnskeyRecord, error) {
+		return t.validateKeys(ctx, zone)
+	})
+}
+
+// validateKeys validates the keys of zone, and everything above them.
+func (t *trustChain) validateKeys(ctx context.Context, zone string) ([]dnskeyRecord, error) {
 	var delegation []dsRecord
 	var err error
 	if zone == "." {
@@ -467,10 +466,6 @@ func (t *trustChain) findKeys(ctx context.Context, zone string) ([]dnskeyRecord,
 	if problem := result.problem("The key set of "+zone, now); problem != "" {
 		return nil, &brokenChain{problem + ", so validating resolvers will refuse the domain."}
 	}
-	if t.known == nil {
-		t.known = map[string][]dnskeyRecord{}
-	}
-	t.known[zone] = keys
 	return keys, nil
 }
 

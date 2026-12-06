@@ -49,41 +49,38 @@ type RDAP struct {
 	Bootstrap string       //Where to get the list of servers.
 	Client    *http.Client //How to reach them.
 
+	servers  lookupCache[struct{}, map[string]string] //Each TLD's server. Fetched on first use, and kept once that works.
 	mu       sync.Mutex
-	servers  map[string]string   //Each TLD's server. Fetched on first use, and kept once that works.
 	limiters map[string]*Limiter //Each server's limits.
 }
 
 // server returns the RDAP server for a domain's TLD, or "" if it doesn't have one.
 func (r *RDAP) server(ctx context.Context, domain string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.servers == nil {
-		if err := r.bootstrap(ctx); err != nil {
-			return "", err
-		}
+	servers, err := r.servers.get(ctx, struct{}{}, r.bootstrap)
+	if err != nil {
+		return "", err
 	}
-	return r.servers[domain[strings.LastIndex(domain, ".")+1:]], nil
+	return servers[domain[strings.LastIndex(domain, ".")+1:]], nil
 }
 
 // bootstrap fetches the list of servers. Its format is RFC 9224.
-func (r *RDAP) bootstrap(ctx context.Context) error {
+func (r *RDAP) bootstrap(ctx context.Context) (map[string]string, error) {
 	source := r.Bootstrap
 	if source == "" {
 		source = ianaBootstrap
 	}
 	status, body, _, err := r.get(ctx, source, rdapMaxDNSBody)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("RDAP bootstrap: status %d", status)
+		return nil, fmt.Errorf("RDAP bootstrap: status %d", status)
 	}
 	var list struct {
 		Services [][][]string `json:"services"`
 	}
 	if err := json.Unmarshal(body, &list); err != nil {
-		return fmt.Errorf("RDAP bootstrap: %w", err)
+		return nil, fmt.Errorf("RDAP bootstrap: %w", err)
 	}
 	servers := map[string]string{}
 	for _, service := range list.Services {
@@ -94,8 +91,7 @@ func (r *RDAP) bootstrap(ctx context.Context) error {
 			servers[strings.ToLower(tld)] = strings.TrimSuffix(service[1][0], "/")
 		}
 	}
-	r.servers = servers
-	return nil
+	return servers, nil
 }
 
 // limiter returns the limits for a server.

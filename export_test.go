@@ -53,3 +53,8 @@ func ValidKeySet(zone string, keys [][]byte, rrsig []byte, at time.Time) bool {
 func RecentKeys(size int) func(key string) bool {
 	return newRecentKeys(size).add
 }
+
+// LookupCache exports a lookupCache to the tests.
+func LookupCache() func(ctx context.Context, key string, lookup func(context.Context) (int, error)) (int, error) {
+	return (&lookupCache[string, int]{}).get
+}

@@ -377,3 +377,108 @@ func TestLimiterNil(t *testing.T) {
 		t.Errorf("nil Limiter: got %v, want fn's error", err)
 	}
 }
+
+func TestLookupCacheSharesALookup(t *testing.T) {
+	get := robertparker.LookupCache()
+	var calls atomic.Int64
+	release := make(chan struct{})
+	lookup := func(context.Context) (int, error) {
+		calls.Add(1)
+		<-release
+		return 7, nil
+	}
+	results := make(chan int)
+	for range 10 {
+		go func() {
+			v, _ := get(context.Background(), "a", lookup)
+			results <- v
+		}()
+	}
+	for calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(10 * time.Millisecond) // Give the rest time to start waiting.
+	close(release)
+	for range 10 {
+		if v := <-results; v != 7 {
+			t.Errorf("got %d, want 7", v)
+		}
+	}
+	if v, _ := get(context.Background(), "a", lookup); v != 7 || calls.Load() != 1 {
+		t.Errorf("got %d after %d lookups, want 7 after 1", v, calls.Load())
+	}
+}
+
+func TestLookupCacheRunsKeysAtOnce(t *testing.T) {
+	get := robertparker.LookupCache()
+	stuck := make(chan struct{})
+	defer close(stuck)
+	go get(context.Background(), "slow", func(context.Context) (int, error) {
+		<-stuck
+		return 0, nil
+	})
+	done := make(chan int)
+	go func() {
+		v, _ := get(context.Background(), "fast", func(context.Context) (int, error) { return 1, nil })
+		done <- v
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a slow key held up another one")
+	}
+}
+
+func TestLookupCacheDoesNotKeepFailures(t *testing.T) {
+	get := robertparker.LookupCache()
+	if _, err := get(context.Background(), "a", func(context.Context) (int, error) { return 0, errors.New("down") }); err == nil {
+		t.Fatal("want the error")
+	}
+	if v, err := get(context.Background(), "a", func(context.Context) (int, error) { return 3, nil }); v != 3 || err != nil {
+		t.Errorf("got %d, %v, want 3 from a new lookup", v, err)
+	}
+}
+
+// A lookup that fails because its caller ran out of time is tried again by a caller that hasn't.
+func TestLookupCacheRetriesForAPatientCaller(t *testing.T) {
+	get := robertparker.LookupCache()
+	short, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	go get(short, "a", func(ctx context.Context) (int, error) {
+		close(started)
+		<-ctx.Done()
+		return 0, ctx.Err()
+	})
+	<-started
+	result := make(chan error)
+	go func() {
+		v, err := get(context.Background(), "a", func(context.Context) (int, error) { return 5, nil })
+		if err == nil && v != 5 {
+			err = fmt.Errorf("got %d, want 5", v)
+		}
+		result <- err
+	}()
+	time.Sleep(10 * time.Millisecond) // Let it start waiting.
+	cancel()
+	if err := <-result; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestLookupCacheStopsWaitingWhenDone(t *testing.T) {
+	get := robertparker.LookupCache()
+	stuck := make(chan struct{})
+	defer close(stuck)
+	started := make(chan struct{})
+	go get(context.Background(), "a", func(context.Context) (int, error) {
+		close(started)
+		<-stuck
+		return 0, nil
+	})
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := get(ctx, "a", func(context.Context) (int, error) { return 0, nil }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want the deadline", err)
+	}
+}

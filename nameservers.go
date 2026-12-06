@@ -83,8 +83,7 @@ type parentZone struct {
 // a brief failure can't affect every domain that follows.
 type parentZones struct {
 	lookup *recordLookup
-	mu     sync.Mutex
-	known  map[string]*parentZone //By the name above the domain.
+	known  lookupCache[string, *parentZone] //By the name above the domain.
 }
 
 // get returns the zone above domain. A parent with no servers that could be found has none listed.
@@ -93,20 +92,9 @@ func (p *parentZones) get(ctx context.Context, domain string) (*parentZone, erro
 	if !found {
 		return &parentZone{}, nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if parent, ok := p.known[above]; ok {
-		return parent, nil
-	}
-	parent, err := p.find(ctx, above)
-	if err != nil {
-		return nil, err
-	}
-	if p.known == nil {
-		p.known = map[string]*parentZone{}
-	}
-	p.known[above] = parent
-	return parent, nil
+	return p.known.get(ctx, above, func(ctx context.Context) (*parentZone, error) {
+		return p.find(ctx, above)
+	})
 }
 
 // find looks up the nearest zone at or above name, since not every level of a public suffix is a zone of its own.
