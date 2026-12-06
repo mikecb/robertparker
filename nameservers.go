@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/publicsuffix"
@@ -180,11 +179,18 @@ type serverReport struct {
 	nameServers []string //The name servers it lists.
 	tcpError    error
 	ipv6Error   error
+	cutShort    bool //A query failed because time ran out, so what's missing says nothing about the server.
 }
 
 // askServer asks one name server about the zone.
 func (c *dnsChecker) askServer(ctx context.Context, s nameServer, parent *parentZone) serverReport {
 	report := serverReport{host: s.host}
+	failed := func(err error) bool {
+		if err != nil && outOfTime(ctx) {
+			report.cutShort = true
+		}
+		return err != nil
+	}
 	address := s.ipv4
 	if address == "" {
 		if !parent.ipv6 {
@@ -194,7 +200,7 @@ func (c *dnsChecker) askServer(ctx context.Context, s nameServer, parent *parent
 		address = s.ipv6
 	}
 	reply, err := c.lookup.direct(ctx, "udp", address, c.zone, dnsmessage.TypeSOA, recordAttempts)
-	if err != nil {
+	if failed(err) {
 		return report
 	}
 	report.reached = true
@@ -212,14 +218,16 @@ func (c *dnsChecker) askServer(ctx context.Context, s nameServer, parent *parent
 	if fields := strings.Fields(soa[0]); len(fields) == 7 {
 		report.serial = fields[2]
 	}
-	if reply, err := c.lookup.direct(ctx, "udp", address, c.zone, dnsmessage.TypeNS, recordAttempts); err == nil && reply.header.Authoritative {
+	if reply, err := c.lookup.direct(ctx, "udp", address, c.zone, dnsmessage.TypeNS, recordAttempts); !failed(err) && reply.header.Authoritative {
 		report.nameServers = presentAnswers(reply.answers, dnsmessage.TypeNS)
 	}
 	if parent.tcp {
 		_, report.tcpError = c.lookup.direct(ctx, "tcp", address, c.zone, dnsmessage.TypeSOA, recordAttempts)
+		failed(report.tcpError)
 	}
 	if parent.ipv6 && s.ipv6 != "" && address != s.ipv6 {
 		_, report.ipv6Error = c.lookup.direct(ctx, "udp", s.ipv6, c.zone, dnsmessage.TypeSOA, recordAttempts)
+		failed(report.ipv6Error)
 	}
 	return report
 }
@@ -265,10 +273,9 @@ func (c *dnsChecker) checkDirect(ctx context.Context, servers []nameServer) erro
 	}
 	wait.Wait()
 
-	// Out of time, a server that didn't get to answer says nothing about the server. The clock is checked as well as ctx,
-	// because a query's deadline is the same moment, and can arrive first.
-	deadline, limited := ctx.Deadline()
-	if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+	// Out of time, a server that didn't get to answer says nothing about the server. One that answered everything in time
+	// does, however close to the deadline that was.
+	if slices.ContainsFunc(reports, func(r serverReport) bool { return r.cutShort }) {
 		c.add("dns-ns-lame", SeverityUnknown, rfcDelegation, "Ran out of time asking the name servers.")
 		return fmt.Errorf("ran out of time asking the name servers of %s", c.zone)
 	}

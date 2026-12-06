@@ -233,9 +233,10 @@ func isOrAre(count int) string {
 
 // probeResult is how a server replied to one ClientHello.
 type probeResult struct {
-	hello   *serverHello //What it chose, or nil if it said no.
-	replied bool         //It said something, even if only no.
-	err     error        //Couldn't connect.
+	hello    *serverHello //What it chose, or nil if it said no.
+	replied  bool         //It said something, even if only no.
+	err      error        //Couldn't connect.
+	cutShort bool         //It had no answer because time ran out, so its silence isn't a no.
 }
 
 // offer sends one ClientHello, and reads the reply. A server that hangs up or stays silent is saying no as well, since
@@ -313,12 +314,13 @@ func (w *webChecker) probeTLS(ctx context.Context, host string) error {
 			if results[i].err != nil { // One dropped connection shouldn't cost a domain its grade.
 				results[i] = w.offer(ctx, host, p.version, p.suites, p.compression)
 			}
+			results[i].cutShort = (results[i].err != nil || !results[i].replied) && outOfTime(ctx)
 		})
 	}
 	wait.Wait()
 
-	deadline, limited := ctx.Deadline()
-	if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+	// A probe that got its answer in time counts, however close to the deadline that was.
+	if slices.ContainsFunc(results, func(r probeResult) bool { return r.cutShort }) {
 		w.addTLS("tls-probe", SeverityUnknown, stdTLS, "Ran out of time probing the server.")
 		return fmt.Errorf("ran out of time probing %s", host)
 	}

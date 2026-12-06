@@ -405,6 +405,44 @@ func TestProbeOutOfTime(t *testing.T) {
 	}
 }
 
+// A probe that got its answer counts, even if time runs out while its connection is closing.
+func TestProbeFinishingAtTheDeadline(t *testing.T) {
+	s := &fakeServer{reply: fine}
+	startFake(t, s)
+	d := robertparker.NewDomain("example.com")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	const probes = 10
+	var dials atomic.Int64
+	config := robertparker.WebConfig{DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dialTo(s.addr)(dialCtx, network, addr)
+		if err == nil && dials.Add(1) == probes {
+			return &lateConn{Conn: conn, until: ctx}, nil
+		}
+		return conn, err
+	}}
+	if err := robertparker.ProbeTLS(ctx, config, d, "example.com"); err != nil {
+		t.Error(err)
+	}
+	if found := probeFindings(d); len(found) != 0 {
+		t.Errorf("found %+v", found)
+	}
+	if n := dials.Load(); n != probes {
+		t.Errorf("got %d connections, want %d, so the last one didn't close late", n, probes)
+	}
+}
+
+// lateConn is a connection that only finishes closing once until is done.
+type lateConn struct {
+	net.Conn
+	until context.Context
+}
+
+func (c *lateConn) Close() error {
+	<-c.until.Done()
+	return c.Conn.Close()
+}
+
 // countedConn is a connection that says when it's closed.
 type countedConn struct {
 	net.Conn

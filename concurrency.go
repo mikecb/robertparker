@@ -48,6 +48,16 @@ type Result struct {
 	Err     error   //Errors from the analyzers and Options.Encode, joined, or nil.
 }
 
+// outOfTime reports whether ctx is done, or its deadline has passed. The clock is checked as well, because a query's own
+// timeout is often the same moment as ctx's, and can arrive before ctx says it's done.
+func outOfTime(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	deadline, limited := ctx.Deadline()
+	return limited && !time.Now().Before(deadline)
+}
+
 // Process runs NewDomain and opts.Analyzers on each domain from domains, using opts.Workers goroutines, and sends
 // the results on the returned channel, which is closed once domains is closed and every result has been sent.
 // Only a few domains per worker are in progress at once, so domains can be any length.
