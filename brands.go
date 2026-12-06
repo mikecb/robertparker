@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -307,12 +308,19 @@ func (r *recentKeys) add(key string) bool {
 // domain can have thousands of names. If rank is set, it runs on workers goroutines, and a slow rank slows the source
 // down rather than losing matches. The channel closes once source is finished, or ctx is done.
 func (m *BrandMatcher) Find(ctx context.Context, source NameSource, rank func(context.Context, *BrandMatch) error, workers int) <-chan BrandResult {
-	matches := make(chan BrandMatch)
+	// pending is a match on its way, with what to call once it's been received.
+	type pending struct {
+		match BrandMatch
+		done  func()
+	}
+	matches := make(chan pending)
 	results := make(chan BrandResult)
-	send := func(r BrandResult) {
+	send := func(r BrandResult) bool {
 		select {
 		case results <- r:
+			return true
 		case <-ctx.Done():
+			return false
 		}
 	}
 
@@ -325,13 +333,31 @@ func (m *BrandMatcher) Find(ctx context.Context, source NameSource, rank func(co
 	go func() {
 		defer close(matches)
 		sourceErr = source(ctx, func(s Sighting) {
+			var fresh []BrandMatch
 			for _, match := range m.Match(s.Name) {
-				if !first(&match) {
-					continue
+				if first(&match) {
+					match.Seen, match.Source = s.Seen, s.Source
+					fresh = append(fresh, match)
 				}
-				match.Seen, match.Source = s.Seen, s.Source
+			}
+			var done func()
+			switch {
+			case s.Done == nil:
+			case len(fresh) == 0:
+				s.Done()
+			default:
+				// The name is dealt with once the last of its matches has been received, whichever worker sends it.
+				var left atomic.Int64
+				left.Store(int64(len(fresh)))
+				done = func() {
+					if left.Add(-1) == 0 {
+						s.Done()
+					}
+				}
+			}
+			for _, match := range fresh {
 				select {
-				case matches <- match:
+				case matches <- pending{match, done}:
 				case <-ctx.Done():
 					return
 				}
@@ -347,12 +373,14 @@ func (m *BrandMatcher) Find(ctx context.Context, source NameSource, rank func(co
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for match := range matches {
+			for p := range matches {
 				var err error
 				if rank != nil {
-					err = rank(ctx, &match)
+					err = rank(ctx, &p.match)
 				}
-				send(BrandResult{Match: match, Err: err})
+				if send(BrandResult{Match: p.match, Err: err}) && p.done != nil {
+					p.done()
+				}
 			}
 		}()
 	}

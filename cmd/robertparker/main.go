@@ -141,6 +141,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	suspicious := fs.Bool("suspicious", false, "only show lookalikes ranked medium or high (implies -registration)")
 	watch := fs.Bool("watch", false, "treat domains as brands, and follow certificate logs for names that imitate them, until interrupted or -timeout runs out")
 	match := fs.String("match", "", "treat domains as brands, and report the names in `file` that imitate them (- for stdin)")
+	resume := fs.String("resume", "", "with -watch, start each log where the last run with the same `file` stopped, and keep how far it gets in the file")
 	owned := fs.String("owned", "", "with -watch or -match, read other domains the brands own from `file`, which are never reported")
 	format := fs.String("o", "json", "output `format`: json (one object per line), pretty (indented JSON), or text (aligned columns)")
 	workers := fs.Int("workers", runtime.GOMAXPROCS(0), "`number` of domains to analyze at once")
@@ -193,6 +194,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintln(stderr, "robertparker: -watch and -match can't be used together")
 		return 2
 	}
+	if *resume != "" && !*watch {
+		fmt.Fprintln(stderr, "robertparker: -resume needs -watch")
+		return 2
+	}
 	if *owned != "" && !hunting {
 		fmt.Fprintln(stderr, "robertparker: -owned needs -watch or -match")
 		return 2
@@ -242,7 +247,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		set := map[string]bool{}
 		fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 		h := hunt{
-			match: *match, owned: *owned, rank: *registration, suspicious: *suspicious, format: *format, dnsServer: *dnsServer, rate: *rate,
+			match: *match, owned: *owned, resume: *resume, rank: *registration, suspicious: *suspicious, format: *format, dnsServer: *dnsServer, rate: *rate,
 			workers: lookupWorkers, stdin: stdin, stdout: stdout, stderr: stderr,
 		}
 		if set["workers"] {

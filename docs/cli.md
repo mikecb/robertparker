@@ -34,6 +34,7 @@ $ robertparker -match new-domains.txt -owned owned.txt -f brands.txt > matches.j
 | `-suspicious` | Only show lookalikes ranked `medium` or `high`. Implies `-registration`. |
 | `-watch` | Treat the domains as brands, and follow certificate logs for [names that imitate them](lookalikes.md#brand-matching), until interrupted or `-timeout` runs out. Works with `-registration` and `-suspicious`, but not the other analysis flags. |
 | `-match file` | Like `-watch`, but for the names in `file`. `-` reads stdin, and then brands have to come from arguments or `-f`. |
+| `-resume file` | With `-watch`, start each log where the last run with the same `file` stopped, so nothing in between is missed. It's saved every 10 seconds and on stopping, and a missing file starts at the end of each log. Matches reported just before stopping can be reported again. |
 | `-owned file` | With `-watch` or `-match`, the brands' other domains. Names under them are never reported. |
 | `-o format` | `json` (default, one object per line), `pretty` (indented JSON), or `text` (aligned columns). |
 | `-workers n` | Domains to analyze at once. Defaults to the number of CPUs, 16 with `-checks` or `-records`, or 8 with `-lookup`. |
