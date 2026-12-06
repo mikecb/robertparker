@@ -131,6 +131,8 @@ func TestBrandFlagConflicts(t *testing.T) {
 		{"-watch", "-checks", "dns", "example.com"},
 		{"-watch", "-match", "names.txt", "example.com"},
 		{"-owned", "owned.txt", "example.com"},
+		{"-resume", "positions.json", "example.com"},
+		{"-match", "names.txt", "-resume", "positions.json", "example.com"},
 		{"-match", "-"},
 		{"-match", "-", "-f", "-"},
 	} {
@@ -153,7 +155,10 @@ func TestMatchMissingFiles(t *testing.T) {
 }
 
 // useLog makes a certificate log that holds a full tile, then gains another one once a client has looked.
-func useLog(t *testing.T, names ...string) {
+//
+// It returns the log's URL, and how many times it's been looked at, which can be set to 2 to have it hold both tiles
+// from the start.
+func useLog(t *testing.T, names ...string) (string, *atomic.Int32) {
 	t.Helper()
 	var server *httptest.Server
 	var looks atomic.Int32
@@ -171,7 +176,7 @@ func useLog(t *testing.T, names ...string) {
 		case "/tile/names/001":
 			for i := range 256 {
 				name := "example.net"
-				if i < len(names) {
+				if i < len(names) && names[i] != "" {
 					name = names[i]
 				}
 				fmt.Fprintf(w, `{"Timestamp": 1753375092043, "DNS": [%q]}`+"\n", name)
@@ -184,6 +189,7 @@ func useLog(t *testing.T, names ...string) {
 	old := certificates
 	certificates = robertparker.CTReader{List: server.URL + "/list.json", Poll: time.Millisecond}
 	t.Cleanup(func() { certificates = old })
+	return server.URL, &looks
 }
 
 func TestWatch(t *testing.T) {
@@ -204,6 +210,73 @@ func TestWatch(t *testing.T) {
 	if got[0].Source != "Test log" || got[0].Seen.UnixMilli() != 1753375092043 {
 		t.Errorf("got %+v", got[0])
 	}
+}
+
+// The log already holds both tiles, and the last run stopped part way through the second, so a match before that point
+// was reported already, and the one after it wasn't.
+func TestWatchResumes(t *testing.T) {
+	names := make([]string, 256)
+	names[10], names[50] = "paypal.xyz", "paypal-login.com" // Entries 266 and 306.
+	url, looks := useLog(t, names...)
+	looks.Store(2)
+	saved := writeFile(t, "positions.json", fmt.Sprintf(`{%q: 300}`, url))
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	code, out, errOut := runCLIContext(t, ctx, "", "-watch", "-resume", saved, "paypal.com")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if !strings.Contains(errOut, "resuming Test log at entry 300") {
+		t.Errorf("stderr: %q", errOut)
+	}
+	if got := decodeMatches(t, out); len(got) != 1 || got[0].ASCII != "paypal-login.com" {
+		t.Errorf("got %+v", got)
+	}
+	if got := readPositions(t, saved); got[url] != 512 {
+		t.Errorf("saved %v", got)
+	}
+}
+
+// A first run starts at the end of each log, as it would without -resume, and saves how far it got.
+func TestWatchSavesPositions(t *testing.T) {
+	url, _ := useLog(t, "paypal-login.com")
+	saved := filepath.Join(t.TempDir(), "positions.json")
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	code, out, errOut := runCLIContext(t, ctx, "", "-watch", "-resume", saved, "paypal.com")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if got := decodeMatches(t, out); len(got) != 1 {
+		t.Errorf("got %+v", got)
+	}
+	if got := readPositions(t, saved); got[url] != 512 {
+		t.Errorf("saved %v", got)
+	}
+	if matches, _ := filepath.Glob(saved + ".*"); len(matches) != 0 {
+		t.Errorf("left behind %v", matches)
+	}
+}
+
+func TestWatchBadPositions(t *testing.T) {
+	useLog(t)
+	saved := writeFile(t, "positions.json", "not JSON")
+	if code, _, errOut := runCLI(t, "", "-watch", "-resume", saved, "paypal.com"); code != 1 || !strings.Contains(errOut, saved) {
+		t.Errorf("exit %d: %s", code, errOut)
+	}
+}
+
+func readPositions(t *testing.T, path string) map[string]int64 {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]int64
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("%v: %s", err, data)
+	}
+	return got
 }
 
 func TestWatchTimeout(t *testing.T) {
