@@ -80,6 +80,8 @@ The second argument lists the brands' other domains, since otherwise `amazon.com
 
 `CTReader` follows the current logs on Chrome's list that publish [names tiles](https://github.com/FiloSottile/sunlight/blob/main/names-tiles.md), which hold just the names, at under 5% of the size of full entries. They held 97% of a sample of certificates from other tiled logs. It doesn't verify log signatures or proofs.
 
+It starts at the end of each log, and checks the list daily for new logs. A log stops being followed a day after its interval ends, when it can't get new certificates, or if a file it should have is missing for 10 minutes. A log that stopped is followed again, from its end, if the next list still has it and it publishes names tiles again.
+
 Pass `BrandRanker.Rank` to `Find` to rank matches as above. Names that don't exist in DNS are `low`, which matters: `.ph` answers for every name, and about half of what the logs showed in the evaluation was never registered. Names under private suffixes are `unknown`.
 
 A match is a name to look at, nothing more. Logs only show names with certificates, and shops and tools that really do work with a brand match too.

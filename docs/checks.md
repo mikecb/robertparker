@@ -116,7 +116,7 @@ A parked domain is one with no mail servers whose SPF authorizes no senders. DAN
 | `web-https` | The site serves HTTPS |
 | `web-https-redirect` | HTTP leads to HTTPS, and not back |
 | `web-hsts` | `Strict-Transport-Security` for at least a year |
-| `web-csp` | An enforced `Content-Security-Policy`, without `unsafe-inline`, `unsafe-eval`, or wildcard scripts |
+| `web-csp` | An enforced `Content-Security-Policy`, whose `script-src` (or `default-src` without it) has no `unsafe-inline` or `unsafe-eval`, and no wildcard in either |
 | `web-framing` | CSP `frame-ancestors` or `X-Frame-Options` |
 | `web-nosniff` | `X-Content-Type-Options: nosniff` |
 | `web-referrer` | `Referrer-Policy` doesn't send full URLs to other sites |

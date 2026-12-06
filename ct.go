@@ -41,14 +41,23 @@ const (
 	// interval, so this is how far ahead of today a log can start and still get new ones.
 	ctLongestCertificate = 200 * 24 * time.Hour
 
+	// ctGoneAfter is how long a file a log should have can be missing before it's taken as gone. A log can take a moment
+	// to publish a tile, but one that's still missing after this is more likely a log that stopped publishing them.
+	ctGoneAfter = 10 * time.Minute
+
+	// ctAfterEnd is how long to keep following a log after its interval ends. A certificate that expires in the interval
+	// can't be issued after it, and logs have a day at most to add one they've accepted.
+	ctAfterEnd = 24 * time.Hour
+
 	ctTimeout = 30 * time.Second
 	ctMaxBody = 32 << 20
 )
 
 // CTLog is a Certificate Transparency log.
 type CTLog struct {
-	Name string //Its name, like "Let's Encrypt Sycamore2027h1".
-	URL  string //Where it serves its entries, without a trailing slash.
+	Name string    //Its name, like "Let's Encrypt Sycamore2027h1".
+	URL  string    //Where it serves its entries, without a trailing slash.
+	End  time.Time //When its interval ends, after which it gets no new certificates. Zero if it isn't known.
 }
 
 // Sighting is a name that was seen somewhere.
@@ -64,11 +73,12 @@ type CTReader struct {
 	Started func(log CTLog)             //Told about each log it starts following. It can be nil.
 
 	// These are for testing, and default to the real thing.
-	List   string           //Where to get the list of logs.
-	Client *http.Client     //How to reach them.
-	Poll   time.Duration    //How often to look for new entries.
-	Wait   time.Duration    //How long to wait for a tile to fill.
-	Now    func() time.Time //The current time.
+	List    string           //Where to get the list of logs.
+	Client  *http.Client     //How to reach them.
+	Poll    time.Duration    //How often to look for new entries.
+	Wait    time.Duration    //How long to wait for a tile to fill.
+	Refresh time.Duration    //How often to look for new logs.
+	Now     func() time.Time //The current time.
 }
 
 // report passes on a problem.
@@ -124,8 +134,10 @@ func (r *CTReader) get(ctx context.Context, target string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, ctMaxBody))
 }
 
-// keepTrying fetches a URL until it works or ctx is done. A log that's down for a while mustn't lose entries.
+// keepTrying fetches a URL until it works or ctx is done. A log that's down for a while mustn't lose entries. A file
+// that's missing for longer than ctGoneAfter is taken as gone, though, since a log that stopped publishing it never will.
 func (r *CTReader) keepTrying(ctx context.Context, log CTLog, target string) ([]byte, error) {
+	var missingSince time.Time
 	for attempt := 1; ; attempt++ {
 		body, err := r.get(ctx, target)
 		if err == nil {
@@ -133,6 +145,14 @@ func (r *CTReader) keepTrying(ctx context.Context, log CTLog, target string) ([]
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		switch {
+		case !errors.Is(err, ctNotFound):
+			missingSince = time.Time{}
+		case missingSince.IsZero():
+			missingSince = r.now()
+		case r.now().Sub(missingSince) >= ctGoneAfter:
+			return nil, fmt.Errorf("%s: %w for %v", target, err, ctGoneAfter)
 		}
 		r.report(log.Name, fmt.Errorf("%s: %w", target, err))
 		var header http.Header
@@ -203,7 +223,8 @@ func parseNamesTile(body []byte, log CTLog) ([][]Sighting, int) {
 }
 
 // tail follows a log from its current end until ctx is done, reading one tile at a time, so that each log has one
-// request running at most. A log that falls behind catches up the same way.
+// request running at most. A log that falls behind catches up the same way. It stops without an error once the log's
+// interval is over, and with one if the log stops publishing what it should.
 func (r *CTReader) tail(ctx context.Context, log CTLog, emit func(Sighting)) error {
 	poll, wait := r.Poll, r.Wait
 	if poll == 0 {
@@ -248,6 +269,9 @@ func (r *CTReader) tail(ctx context.Context, log CTLog, emit func(Sighting)) err
 			} else {
 				waiting = r.now()
 			}
+		}
+		if !log.End.IsZero() && r.now().After(log.End.Add(ctAfterEnd)) {
+			return nil
 		}
 		select {
 		case <-time.After(poll):
@@ -319,7 +343,7 @@ func (r *CTReader) Logs(ctx context.Context) ([]CTLog, error) {
 				continue
 			}
 			if l.Interval.End.After(now) && l.Interval.Start.Before(now.Add(ctLongestCertificate)) {
-				candidates = append(candidates, CTLog{Name: l.Description, URL: strings.TrimSuffix(l.URL, "/")})
+				candidates = append(candidates, CTLog{Name: l.Description, URL: strings.TrimSuffix(l.URL, "/"), End: l.Interval.End})
 			}
 		}
 	}
@@ -370,36 +394,62 @@ func (r *CTReader) probe(ctx context.Context, log CTLog) error {
 
 // Names sends the names on new certificates to emit, from every log, until ctx is done. It calls emit from many
 // goroutines. It only returns an error of its own if there's nothing to read.
+//
+// A log stops being followed once its interval is over, or if it stops publishing what it should. Each day, it looks
+// for new logs, and starts again on a log that stopped if the list still has it.
 func (r *CTReader) Names(ctx context.Context, emit func(Sighting)) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	var mu sync.Mutex
 	following := map[string]bool{}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(following)
+	}
 	for {
 		logs, err := r.Logs(ctx)
-		if err != nil && len(following) == 0 {
+		if err != nil && count() == 0 {
 			return err
 		}
 		if err != nil {
 			r.report("", err)
 		}
 		for _, log := range logs {
-			if !following[log.URL] {
-				following[log.URL] = true
-				if r.Started != nil {
-					r.Started(log)
-				}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					r.tail(ctx, log, emit)
-				}()
+			mu.Lock()
+			started := following[log.URL]
+			following[log.URL] = true
+			mu.Unlock()
+			if started {
+				continue
 			}
+			if r.Started != nil {
+				r.Started(log)
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				err := r.tail(ctx, log, emit)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					r.report(log.Name, fmt.Errorf("stopped following: %w", err))
+				}
+				mu.Lock()
+				delete(following, log.URL)
+				mu.Unlock()
+			}()
 		}
-		if len(following) == 0 {
+		if len(logs) == 0 && count() == 0 {
 			return errors.New("no certificate logs publish names tiles")
 		}
+		refresh := r.Refresh
+		if refresh == 0 {
+			refresh = ctListRefresh
+		}
 		select {
-		case <-time.After(ctListRefresh):
+		case <-time.After(refresh):
 		case <-ctx.Done():
 			return ctx.Err()
 		}
