@@ -268,9 +268,40 @@ type BrandResult struct {
 	Err   error
 }
 
-// brandMemory is how many matches Find remembers before it starts over, which bounds its memory. A match that comes
-// back after that is only reported again. Few names match, so this takes a long time to fill.
+// brandMemory is how many matches Find remembers, which bounds its memory. Few names match, so this takes a long time
+// to fill.
 const brandMemory = 1 << 20
+
+// recentKeys remembers keys, up to a limit. It keeps two generations, and drops the older one when the newer one fills.
+// A key seen again moves to the newer generation, so what's forgotten is what hasn't come back for a whole generation,
+// rather than everything at once, which would report every active domain again in a burst.
+type recentKeys struct {
+	mu                sync.Mutex
+	limit             int //The most keys a generation holds.
+	current, previous map[string]bool
+}
+
+// newRecentKeys returns a recentKeys that remembers at most size keys.
+func newRecentKeys(size int) *recentKeys {
+	limit := max(size/2, 1)
+	return &recentKeys{limit: limit, current: map[string]bool{}, previous: map[string]bool{}}
+}
+
+// add remembers key, and reports whether it's new.
+func (r *recentKeys) add(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.current[key] {
+		return false
+	}
+	seen := r.previous[key]
+	delete(r.previous, key)
+	if len(r.current) >= r.limit {
+		r.previous, r.current = r.current, map[string]bool{}
+	}
+	r.current[key] = true
+	return !seen
+}
 
 // Find matches the names from source, and sends each brand and registrable domain the first time it matches, since one
 // domain can have thousands of names. If rank is set, it runs on workers goroutines, and a slow rank slows the source
@@ -285,21 +316,10 @@ func (m *BrandMatcher) Find(ctx context.Context, source NameSource, rank func(co
 		}
 	}
 
-	var mu sync.Mutex
-	seen := map[string]bool{}
+	seen := newRecentKeys(brandMemory)
 	first := func(match *BrandMatch) bool {
 		registrable, _ := publicsuffix.EffectiveTLDPlusOne(match.ASCII)
-		key := match.Brand + " " + registrable
-		mu.Lock()
-		defer mu.Unlock()
-		if seen[key] {
-			return false
-		}
-		if len(seen) >= brandMemory {
-			clear(seen)
-		}
-		seen[key] = true
-		return true
+		return seen.add(match.Brand + " " + registrable)
 	}
 	var sourceErr error
 	go func() {

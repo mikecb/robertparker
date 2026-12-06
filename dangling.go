@@ -2,11 +2,11 @@ package robertparker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/publicsuffix"
@@ -72,11 +72,16 @@ type dangling struct {
 	target string
 }
 
-// followCNAME looks up name, and returns the end of its CNAMEs if that doesn't exist.
-func (c *dnsChecker) followCNAME(ctx context.Context, name string) (dangling, bool) {
+// followCNAME looks up name, and returns the end of its CNAMEs if that doesn't exist. cutShort says that the lookup
+// failed because time ran out, so nothing is known about name.
+func (c *dnsChecker) followCNAME(ctx context.Context, name string) (found dangling, ok, cutShort bool) {
 	reply, err := c.lookup.query(ctx, name, dnsmessage.TypeA, false)
-	if err != nil || reply.header.RCode != dnsmessage.RCodeNameError {
-		return dangling{}, false // A name that can't be looked up may be broken, but nothing says that it's up for grabs.
+	if err != nil {
+		// A name that can't be looked up may be broken, but nothing says that it's up for grabs.
+		return dangling{}, false, outOfTime(ctx)
+	}
+	if reply.header.RCode != dnsmessage.RCodeNameError {
+		return dangling{}, false, false
 	}
 	var target string
 	for _, answer := range reply.answers {
@@ -84,7 +89,7 @@ func (c *dnsChecker) followCNAME(ctx context.Context, name string) (dangling, bo
 			target = presentName(alias.CNAME)
 		}
 	}
-	return dangling{name, target}, target != ""
+	return dangling{name, target}, target != "", false
 }
 
 // checkDangling looks for CNAMEs that point to names that don't exist. How much that matters depends on who can claim
@@ -102,12 +107,15 @@ func (c *dnsChecker) checkDangling(ctx context.Context) error {
 	}
 
 	results := make([]dangling, len(names))
+	cutShort := make([]bool, len(names))
 	work := make(chan int)
 	var wait sync.WaitGroup
 	for range danglingWorkers {
 		wait.Go(func() {
 			for i := range work {
-				if found, ok := c.followCNAME(ctx, names[i]); ok {
+				var found dangling
+				var ok bool
+				if found, ok, cutShort[i] = c.followCNAME(ctx, names[i]); ok {
 					results[i] = found
 				}
 			}
@@ -119,8 +127,8 @@ func (c *dnsChecker) checkDangling(ctx context.Context) error {
 	close(work)
 	wait.Wait()
 
-	deadline, limited := ctx.Deadline()
-	if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+	// Only a lookup that time stopped leaves a gap. Finishing close to the deadline doesn't.
+	if slices.Contains(cutShort, true) {
 		c.add("dns-dangling", SeverityUnknown, "", "Ran out of time looking up the domain's subdomains.")
 		return fmt.Errorf("ran out of time looking up the subdomains of %s", c.zone)
 	}
@@ -139,9 +147,7 @@ func (c *dnsChecker) checkDangling(ctx context.Context) error {
 	}
 	var errs error
 	for _, target := range targets {
-		if err := c.judgeDangling(ctx, strings.Join(byTarget[target], ", "), target); err != nil && errs == nil {
-			errs = err
-		}
+		errs = errors.Join(errs, c.judgeDangling(ctx, strings.Join(byTarget[target], ", "), target))
 	}
 	return errs
 }

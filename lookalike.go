@@ -67,7 +67,7 @@ type LookalikeResolver interface {
 // Lookups that fail, as opposed to finding nothing, are counted in d.LookupFailures, and return an error, so that a
 // short list can be told apart from a clean one.
 func LookalikeAnalyzer(resolver LookalikeResolver, limiter *Limiter) Analyzer {
-	shared := &lookalikeLookup{resolver: resolver, limiter: limiter, wildcards: map[string][]string{}}
+	shared := &lookalikeLookup{resolver: resolver, limiter: limiter}
 	return func(ctx context.Context, d *Domain) error {
 		name := d.registrable()
 		if name == "" {
@@ -130,8 +130,7 @@ type lookalikeLookup struct {
 	resolver LookalikeResolver
 	limiter  *Limiter
 
-	mu        sync.Mutex
-	wildcards map[string][]string //What each suffix answers for a random name.
+	wildcards lookupCache[string, []string] //What each suffix answers for a random name.
 }
 
 // query runs one DNS query through the limiter, retrying if it fails in a way that may not last, since with this many
@@ -216,20 +215,9 @@ func (l *lookalikeLookup) mailServers(ctx context.Context, name string) ([]strin
 // wildcard returns what suffix answers for a name nobody registered, or nothing if it doesn't. Failures aren't kept, so
 // the next domain tries again.
 func (l *lookalikeLookup) wildcard(ctx context.Context, suffix string) ([]string, error) {
-	l.mu.Lock()
-	answer, known := l.wildcards[suffix]
-	l.mu.Unlock()
-	if known {
-		return answer, nil
-	}
-	answer, err := l.addresses(ctx, randomName(suffix))
-	if err != nil {
-		return nil, err
-	}
-	l.mu.Lock()
-	l.wildcards[suffix] = answer
-	l.mu.Unlock()
-	return answer, nil
+	return l.wildcards.get(ctx, suffix, func(ctx context.Context) ([]string, error) {
+		return l.addresses(ctx, randomName(suffix))
+	})
 }
 
 // randomName returns a name under suffix that nobody has registered.

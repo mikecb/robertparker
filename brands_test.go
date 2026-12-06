@@ -361,3 +361,22 @@ func (r rankerRegistrations) Lookup(_ context.Context, domain string) (*robertpa
 	}
 	return nil, errors.New("not expected: " + domain)
 }
+
+func TestRecentKeys(t *testing.T) {
+	add := robertparker.RecentKeys(4) // Two generations of two.
+	for _, step := range []struct {
+		key string
+		new bool
+	}{
+		{"a", true}, {"b", true}, {"a", false}, // a and b fill the first generation.
+		{"c", true},  // c starts a second, and a and b are older.
+		{"a", false}, // a comes back, and moves to the newer generation.
+		{"d", true},  // d starts a third, dropping b, which didn't come back.
+		{"a", false}, {"c", false}, {"d", false},
+		{"b", true},
+	} {
+		if got := add(step.key); got != step.new {
+			t.Errorf("add(%q) = %v, want %v", step.key, got, step.new)
+		}
+	}
+}

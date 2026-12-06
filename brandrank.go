@@ -3,7 +3,6 @@ package robertparker
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 )
 
@@ -14,8 +13,7 @@ type BrandRanker struct {
 	source RegistrationSource
 	now    func() time.Time
 
-	mu     sync.Mutex
-	brands map[string]*brandFacts //What's known about each brand. Failures aren't kept, so the next match tries again.
+	brands lookupCache[string, *brandFacts] //What's known about each brand. Failures aren't kept, so the next match tries again.
 }
 
 // brandFacts is what matches are compared with.
@@ -30,32 +28,23 @@ func NewBrandRanker(resolver LookalikeResolver, source RegistrationSource, limit
 		now = time.Now
 	}
 	return &BrandRanker{
-		lookup: &lookalikeLookup{resolver: resolver, limiter: limiter, wildcards: map[string][]string{}},
+		lookup: &lookalikeLookup{resolver: resolver, limiter: limiter},
 		source: source,
 		now:    now,
-		brands: map[string]*brandFacts{},
 	}
 }
 
 // facts returns what's known about a brand.
 func (r *BrandRanker) facts(ctx context.Context, brand string) (*brandFacts, error) {
-	r.mu.Lock()
-	facts := r.brands[brand]
-	r.mu.Unlock()
-	if facts != nil {
-		return facts, nil
-	}
-	// If this fails, matches just won't be marked as sharing name servers.
-	servers, _ := r.lookup.nameServers(ctx, brand)
-	registration, err := r.source.Lookup(ctx, brand)
-	if err != nil {
-		return nil, fmt.Errorf("registration lookup of %s: %w", brand, err)
-	}
-	facts = &brandFacts{servers, registration}
-	r.mu.Lock()
-	r.brands[brand] = facts
-	r.mu.Unlock()
-	return facts, nil
+	return r.brands.get(ctx, brand, func(ctx context.Context) (*brandFacts, error) {
+		// If this fails, matches just won't be marked as sharing name servers.
+		servers, _ := r.lookup.nameServers(ctx, brand)
+		registration, err := r.source.Lookup(ctx, brand)
+		if err != nil {
+			return nil, fmt.Errorf("registration lookup of %s: %w", brand, err)
+		}
+		return &brandFacts{servers, registration}, nil
+	})
 }
 
 // Rank fills in what DNS and RDAP say about a match, and how suspicious it is. A name under a private suffix, like

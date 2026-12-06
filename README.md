@@ -11,7 +11,7 @@ It's a Go library and command line tool that:
 
 ## Install
 
-Requires Go 1.27.3 or later.
+Requires Go 1.27.4 or later.
 
 ```
 go install github.com/mikecb/robertparker/cmd/robertparker@latest   # command line

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -317,6 +318,26 @@ func TestEmailLookupFailureIsNotAMissingRecord(t *testing.T) {
 				t.Errorf("got grade %q for an incomplete check, want none", g)
 			}
 		})
+	}
+}
+
+func TestEveryReportDestinationIsChecked(t *testing.T) {
+	dns := &fakeDNS{
+		records: map[string][]string{
+			"example.com":        {"v=spf1 -all"},
+			"_dmarc.example.com": {"v=DMARC1; p=reject; rua=mailto:r@first.example.org,mailto:r@second.example.org"},
+		},
+		failing: map[string]bool{"example.com._report._dmarc.first.example.org": true},
+	}
+	d := robertparker.NewDomain("example.com")
+	if err := robertparker.EmailAnalyzer(dns, nil, nil)(context.Background(), d); err == nil {
+		t.Error("want an error from the failed lookup")
+	}
+	if !slices.Contains(dns.queries, "example.com._report._dmarc.second.example.org") {
+		t.Errorf("the second destination wasn't checked after the first failed: %v", dns.queries)
+	}
+	if got := check(t, &fakeDNS{records: dns.records}, "example.com"); !slices.Contains(got, "warning dmarc-report-authorization") {
+		t.Errorf("got %v, want the unauthorized destination reported", got)
 	}
 }
 

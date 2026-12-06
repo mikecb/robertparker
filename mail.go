@@ -163,7 +163,7 @@ func (c *emailChecker) checkMTASTS(ctx context.Context, name string) error {
 	}
 	valid := 0
 	for _, r := range records {
-		if strings.HasPrefix(r, "v=STSv1") {
+		if version, _ := parseTags(r); version == "STSv1" {
 			valid++
 		}
 	}
@@ -278,10 +278,10 @@ func (c *emailChecker) checkTLSRPT(ctx context.Context, name string) error {
 		c.add("tls-rpt", SeverityUnknown, rfcTLSRPT, fmt.Sprintf("Couldn't look up the TLS-RPT record of %s: %v", name, err))
 		return fmt.Errorf("TLS-RPT lookup: %w", err)
 	}
-	var found []string
+	var found []map[string]string
 	for _, r := range records {
-		if strings.HasPrefix(r, "v=TLSRPTv1") {
-			found = append(found, r)
+		if version, tags := parseTags(r); version == "TLSRPTv1" {
+			found = append(found, tags)
 		}
 	}
 	switch {
@@ -289,7 +289,7 @@ func (c *emailChecker) checkTLSRPT(ctx context.Context, name string) error {
 		c.add("tls-rpt", SeverityInfo, rfcTLSRPT, "No TLS-RPT, so nobody hears about mail failing to arrive securely.")
 	case len(found) > 1:
 		c.add("tls-rpt", SeverityWarning, rfcTLSRPT, "More than one TLS-RPT record, so senders ignore them.")
-	case !strings.Contains(found[0], "rua="):
+	case found[0]["rua"] == "":
 		c.add("tls-rpt", SeverityWarning, rfcTLSRPT, "The TLS-RPT record doesn't say where to send reports.")
 	}
 	return nil
@@ -319,24 +319,18 @@ func (c *emailChecker) checkDKIM(ctx context.Context, name string) error {
 
 // checkDKIMKey checks a DKIM record, and reports whether it holds a key.
 func (c *emailChecker) checkDKIMKey(selector, record string) bool {
-	tags := map[string]string{}
-	for _, part := range strings.Split(record, ";") {
-		key, value, ok := strings.Cut(part, "=")
-		if ok {
-			tags[strings.ToLower(strings.TrimSpace(key))] = strings.TrimSpace(value)
-		}
-	}
+	_, tags := parseTags(record)
 	key, ok := tags["p"]
 	if !ok || key == "" { // An empty key is a revoked one, which is good practice.
 		return false
 	}
-	if strings.Contains(tags["t"], "y") {
+	if slices.Contains(tagValues(tags["t"]), "y") {
 		c.add("dkim-testing", SeverityInfo, rfcDKIM, fmt.Sprintf("The DKIM key at %s is in test mode (t=y).", selector))
 	}
-	if hashes, ok := tags["h"]; ok && !strings.Contains(hashes, "sha256") {
+	if hashes, ok := tags["h"]; ok && !slices.Contains(tagValues(hashes), "sha256") {
 		c.add("dkim-hash", SeverityWarning, rfcDKIMv2, fmt.Sprintf("The DKIM key at %s doesn't allow SHA-256.", selector))
 	}
-	if keyType := tags["k"]; keyType != "" && keyType != "rsa" {
+	if keyType := strings.ToLower(tags["k"]); keyType != "" && keyType != "rsa" {
 		return true
 	}
 	der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(key), ""))
@@ -362,4 +356,31 @@ func (c *emailChecker) checkDKIMKey(selector, record string) bool {
 		c.add("dkim-key", SeverityWarning, rfcDKIMv2, fmt.Sprintf("The DKIM key at %s has %d bits. Use at least %d.", selector, bits, dkimGoodBits))
 	}
 	return true
+}
+
+// parseTags parses a record of tags separated by semicolons, like "v=STSv1; id=1", as DKIM, DMARC, MTA-STS, and TLS-RPT
+// records are. Names are in lowercase, values are trimmed, and the first of a repeated name wins. version is the value of
+// the first tag if it's named v, which is how each kind of record says what it is, and "" otherwise.
+func parseTags(record string) (version string, tags map[string]string) {
+	tags = map[string]string{}
+	for i, part := range strings.Split(record, ";") {
+		name, value, found := strings.Cut(part, "=")
+		name, value = strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)
+		if i == 0 && found && name == "v" {
+			version = value
+		}
+		if _, repeated := tags[name]; found && !repeated {
+			tags[name] = value
+		}
+	}
+	return version, tags
+}
+
+// tagValues splits a tag's value that's a list separated by colons, like DKIM's h=sha1:sha256, into lowercase values.
+func tagValues(value string) []string {
+	values := strings.Split(value, ":")
+	for i, v := range values {
+		values[i] = strings.ToLower(strings.TrimSpace(v))
+	}
+	return values
 }

@@ -48,6 +48,16 @@ type Result struct {
 	Err     error   //Errors from the analyzers and Options.Encode, joined, or nil.
 }
 
+// outOfTime reports whether ctx is done, or its deadline has passed. The clock is checked as well, because a query's own
+// timeout is often the same moment as ctx's, and can arrive before ctx says it's done.
+func outOfTime(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	deadline, limited := ctx.Deadline()
+	return limited && !time.Now().Before(deadline)
+}
+
 // Process runs NewDomain and opts.Analyzers on each domain from domains, using opts.Workers goroutines, and sends
 // the results on the returned channel, which is closed once domains is closed and every result has been sent.
 // Only a few domains per worker are in progress at once, so domains can be any length.
@@ -231,4 +241,65 @@ func (l *Limiter) Do(ctx context.Context, fn func(context.Context) error) error 
 		}
 	}
 	return fn(ctx)
+}
+
+// lookupCache keeps the results of lookups by key, so each is made once. A failure isn't kept, so the next caller tries
+// again. Callers that ask for a key while it's being looked up wait for that lookup rather than making their own, and
+// lookups of different keys run at once, since a lock held across a network call makes every worker wait on the slowest.
+type lookupCache[K comparable, V any] struct {
+	mu      sync.Mutex
+	done    map[K]V
+	running map[K]*pendingLookup[V]
+}
+
+// pendingLookup is a lookup that's running, which other callers can wait for.
+type pendingLookup[V any] struct {
+	finished  chan struct{}
+	value     V
+	err       error
+	outOfTime bool //It failed because its caller ran out of time, which says nothing to callers that haven't.
+}
+
+// get returns the value for key, calling lookup if nobody has yet, or waiting if someone else is.
+func (c *lookupCache[K, V]) get(ctx context.Context, key K, lookup func(context.Context) (V, error)) (V, error) {
+	var zero V
+	for {
+		c.mu.Lock()
+		if value, ok := c.done[key]; ok {
+			c.mu.Unlock()
+			return value, nil
+		}
+		if p := c.running[key]; p != nil {
+			c.mu.Unlock()
+			select {
+			case <-p.finished:
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			}
+			if p.err != nil && p.outOfTime && !outOfTime(ctx) {
+				continue // Whoever looked it up gave up, but this caller hasn't, so it tries itself.
+			}
+			return p.value, p.err
+		}
+		p := &pendingLookup[V]{finished: make(chan struct{})}
+		if c.running == nil {
+			c.running = map[K]*pendingLookup[V]{}
+		}
+		c.running[key] = p
+		c.mu.Unlock()
+
+		p.value, p.err = lookup(ctx)
+		p.outOfTime = p.err != nil && outOfTime(ctx)
+		c.mu.Lock()
+		delete(c.running, key)
+		if p.err == nil {
+			if c.done == nil {
+				c.done = map[K]V{}
+			}
+			c.done[key] = p.value
+		}
+		c.mu.Unlock()
+		close(p.finished)
+		return p.value, p.err
+	}
 }

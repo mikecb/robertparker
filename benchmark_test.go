@@ -48,3 +48,18 @@ func BenchmarkProcessPermute(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkLevenshtein(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		robertparker.Levenshtein("paypa1-secure", "paypal-secure")
+	}
+}
+
+func BenchmarkBrandMatch(b *testing.B) {
+	m := robertparker.NewBrandMatcher([]string{"paypal.com", "microsoft.com", "binance.com", "netflix.com"}, nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		m.Match("secure-paypall-login.example.net")
+	}
+}

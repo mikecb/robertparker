@@ -317,6 +317,8 @@ func TestMTASTS(t *testing.T) {
 		{"no mode", []string{"v=STSv1; id=1"}, servePolicy("version: STSv1\n"), []string{"warning mta-sts"}},
 		{"record without a policy", []string{"v=STSv1; id=1"}, http.NotFound, []string{"warning mta-sts"}},
 		{"two records", []string{"v=STSv1; id=1", "v=STSv1; id=2"}, nil, []string{"warning mta-sts"}},
+		{"another version", []string{"v=STSv10; id=1"}, nil, []string{"info mta-sts"}},
+		{"another version alongside", []string{"v=STSv1; id=1", "v=STSv10; id=2"}, servePolicy("version: STSv1\nmode: enforce\nmx: mail.example.com\nmax_age: 604800\n"), []string{}},
 		{
 			"redirects aren't followed",
 			[]string{"v=STSv1; id=1"},
@@ -386,6 +388,9 @@ func TestTLSRPT(t *testing.T) {
 		{"none", nil, []string{"info mta-sts", "info tls-rpt"}},
 		{"no destination", []string{"v=TLSRPTv1"}, []string{"info mta-sts", "warning tls-rpt"}},
 		{"two records", []string{"v=TLSRPTv1; rua=mailto:a@example.com", "v=TLSRPTv1; rua=mailto:b@example.com"}, []string{"info mta-sts", "warning tls-rpt"}},
+		{"another version", []string{"v=TLSRPTv10; rua=mailto:a@example.com"}, []string{"info mta-sts", "info tls-rpt"}},
+		{"rua only in another tag", []string{"v=TLSRPTv1; xrua=mailto:a@example.com"}, []string{"info mta-sts", "warning tls-rpt"}},
+		{"spaces around the version", []string{"v=TLSRPTv1 ; rua=mailto:a@example.com"}, []string{"info mta-sts"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -414,6 +419,10 @@ func TestDKIM(t *testing.T) {
 		{"ed25519", "v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=", []string{"info mta-sts"}},
 		{"test mode", "v=DKIM1; t=y; p=" + dkimKey(2048), []string{"info dkim-testing", "info mta-sts"}},
 		{"SHA-1 only", "v=DKIM1; h=sha1; p=" + dkimKey(2048), []string{"info mta-sts", "warning dkim-hash"}},
+		{"SHA-256 among others", "v=DKIM1; h=sha1 : SHA256; p=" + dkimKey(2048), []string{"info mta-sts"}},
+		{"only a hash named like SHA-256", "v=DKIM1; h=sha2567; p=" + dkimKey(2048), []string{"info mta-sts", "warning dkim-hash"}},
+		{"test mode among other flags", "v=DKIM1; t=s:y; p=" + dkimKey(2048), []string{"info dkim-testing", "info mta-sts"}},
+		{"a flag that isn't test mode", "v=DKIM1; t=s:yes; p=" + dkimKey(2048), []string{"info mta-sts"}},
 		{"unreadable key", "v=DKIM1; p=!!!not base64", []string{"info mta-sts", "warning dkim-key"}},
 		{"not a key", "v=DKIM1; p=aGVsbG8=", []string{"info mta-sts", "warning dkim-key"}},
 		{"revoked key doesn't count", "v=DKIM1; p=", []string{"info dkim-key", "info mta-sts"}},

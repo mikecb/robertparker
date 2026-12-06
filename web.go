@@ -397,7 +397,7 @@ func (w *webChecker) checkHeaders(hops []*webHop) {
 	w.checkHSTS(hsts)
 	w.checkCSP(h.Get("Content-Security-Policy"), h.Get("Content-Security-Policy-Report-Only"))
 
-	if !strings.Contains(strings.ToLower(h.Get("Content-Security-Policy")), "frame-ancestors") {
+	if _, ok := cspDirectives(h.Get("Content-Security-Policy"))["frame-ancestors"]; !ok {
 		if xfo := strings.ToUpper(strings.TrimSpace(h.Get("X-Frame-Options"))); xfo != "DENY" && xfo != "SAMEORIGIN" {
 			w.addWeb("web-framing", SeverityWarning, stdHeaders, "Nothing stops other sites framing this page. Set CSP frame-ancestors or X-Frame-Options.")
 		}
@@ -482,23 +482,45 @@ func (w *webChecker) checkCSP(policy, reportOnly string) {
 		w.addWeb("web-csp", SeverityWarning, stdHeaders, "No Content-Security-Policy.")
 		return
 	}
-	lower := strings.ToLower(policy)
-	// Browsers ignore unsafe-inline in a policy with a nonce or hash, which is how sites stay compatible with old ones.
-	strict := strings.Contains(lower, "'nonce-") || strings.Contains(lower, "'sha256-") || strings.Contains(lower, "'sha384-") || strings.Contains(lower, "'sha512-")
-	if strings.Contains(lower, "'unsafe-inline'") && !strict {
-		w.addWeb("web-csp", SeverityWarning, stdHeaders, "Content-Security-Policy allows unsafe-inline, which defeats most of its protection.")
+	directives := cspDirectives(policy)
+	// unsafe-inline and unsafe-eval only matter for scripts, which script-src governs, or default-src without it. In
+	// style-src, unsafe-inline is common, and doesn't let anyone run code.
+	scripts, ok := directives["script-src"]
+	if !ok {
+		scripts = directives["default-src"]
 	}
-	if strings.Contains(lower, "'unsafe-eval'") {
+	// Browsers ignore unsafe-inline alongside a nonce or hash, which is how sites stay compatible with old ones.
+	strict := slices.ContainsFunc(scripts, func(source string) bool {
+		return strings.HasPrefix(source, "'nonce-") || strings.HasPrefix(source, "'sha256-") ||
+			strings.HasPrefix(source, "'sha384-") || strings.HasPrefix(source, "'sha512-")
+	})
+	if slices.Contains(scripts, "'unsafe-inline'") && !strict {
+		w.addWeb("web-csp", SeverityWarning, stdHeaders, "Content-Security-Policy allows unsafe-inline scripts, which defeats most of its protection.")
+	}
+	if slices.Contains(scripts, "'unsafe-eval'") {
 		w.addWeb("web-csp", SeverityWarning, stdHeaders, "Content-Security-Policy allows unsafe-eval.")
 	}
-	for _, directive := range strings.Split(lower, ";") {
-		fields := strings.Fields(directive)
-		for i := 1; i < len(fields); i++ {
-			if fields[i] == "*" && (fields[0] == "default-src" || fields[0] == "script-src") {
-				w.addWeb("web-csp", SeverityWarning, stdHeaders, fmt.Sprintf("Content-Security-Policy allows any source in %s.", fields[0]))
-			}
+	for _, name := range []string{"default-src", "script-src"} {
+		if slices.Contains(directives[name], "*") {
+			w.addWeb("web-csp", SeverityWarning, stdHeaders, fmt.Sprintf("Content-Security-Policy allows any source in %s.", name))
 		}
 	}
+}
+
+// cspDirectives parses a Content-Security-Policy into each directive's sources, in lowercase. The first of a repeated
+// directive wins, as it does in browsers.
+func cspDirectives(policy string) map[string][]string {
+	directives := map[string][]string{}
+	for _, directive := range strings.Split(strings.ToLower(policy), ";") {
+		fields := strings.Fields(directive)
+		if len(fields) == 0 {
+			continue
+		}
+		if _, repeated := directives[fields[0]]; !repeated {
+			directives[fields[0]] = fields[1:]
+		}
+	}
+	return directives
 }
 
 // checkCookies checks the cookies set on the way to the final page.

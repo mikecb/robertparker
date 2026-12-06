@@ -2,6 +2,7 @@ package robertparker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -27,16 +28,9 @@ type dmarcRecord struct {
 
 // parseDMARC parses a TXT record. It returns nil unless the record starts with the v=DMARC1 tag.
 func parseDMARC(domain, s string) *dmarcRecord {
-	tags := map[string]string{}
-	for i, part := range strings.Split(s, ";") {
-		name, value, found := strings.Cut(part, "=")
-		name, value = strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)
-		if i == 0 && (!found || name != "v" || value != "DMARC1") {
-			return nil
-		}
-		if _, repeated := tags[name]; found && !repeated {
-			tags[name] = value
-		}
+	version, tags := parseTags(s)
+	if version != "DMARC1" {
+		return nil
 	}
 	return &dmarcRecord{domain: domain, tags: tags}
 }
@@ -194,6 +188,7 @@ func (c *emailChecker) checkDMARCReports(ctx context.Context, record *dmarcRecor
 		return nil
 	}
 	policyOrg := organizationalDomain(record.domain)
+	var errs error
 	for _, u := range uris {
 		host := reportHost(u)
 		if u.Scheme != "mailto" || host == "" || organizationalDomain(host) == policyOrg {
@@ -206,8 +201,10 @@ func (c *emailChecker) checkDMARCReports(ctx context.Context, record *dmarcRecor
 		}
 		records, err := c.txt(ctx, name)
 		if err != nil {
+			// The other destinations are still worth checking, since each can fail on its own.
 			c.add("dmarc-report-authorization", SeverityUnknown, rfcDMARCReports, fmt.Sprintf("Couldn't check that %s accepts reports: %v", host, err))
-			return fmt.Errorf("DMARC report authorization lookup: %w", err)
+			errs = errors.Join(errs, fmt.Errorf("DMARC report authorization lookup for %s: %w", host, err))
+			continue
 		}
 		authorized := false
 		for _, r := range records {
@@ -217,7 +214,7 @@ func (c *emailChecker) checkDMARCReports(ctx context.Context, record *dmarcRecor
 			c.add("dmarc-report-authorization", SeverityWarning, rfcDMARCReports, fmt.Sprintf("%s hasn't authorized reports for this domain, so receivers won't send them.", host))
 		}
 	}
-	return nil
+	return errs
 }
 
 // organizationalDomain returns name's registrable domain under the public suffix list. RFC 9989 finds the

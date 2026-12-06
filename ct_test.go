@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +67,27 @@ func (l *fakeLog) awaitTail(ctx context.Context) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// awaitCheckpoints waits for the checkpoint to have been read n more times, which a reader does each time round.
+func (l *fakeLog) awaitCheckpoints(n int) {
+	var start int
+	l.locked(func() { start = l.hits["/checkpoint"] })
+	eventually(func() bool {
+		var reads int
+		l.locked(func() { reads = l.hits["/checkpoint"] })
+		return reads >= start+n
+	})
+}
+
+// eventually waits up to 3 seconds for done, and reports whether it happened.
+func eventually(done func() bool) bool {
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if done() {
+			return true
+		}
+	}
+	return false
 }
 
 // locked runs fn with the log to itself, which anything touching its fields needs, since the server runs on its own.
@@ -340,6 +362,103 @@ func TestCTKeepsTryingWithoutLosingEntries(t *testing.T) {
 	defer mu.Unlock()
 	if len(problems) != 1 || !strings.Contains(problems[0], "Test log") || !strings.Contains(problems[0], "503") {
 		t.Errorf("problems: %q", problems)
+	}
+}
+
+// A tile that stays missing means the log stopped publishing them, so it stops being followed, and starts again once
+// the list is read again and the log has them.
+func TestCTStopsFollowingWhatsGone(t *testing.T) {
+	l := newFakeLog(t, 256)
+	start := time.Now()
+	l.locked(func() {
+		l.gone["/tile/names/001"] = true
+		l.interval[1] = start.Add(10000 * 24 * time.Hour) // Far enough that the fast clock below doesn't pass it.
+	})
+	var clock atomic.Int64
+	var mu sync.Mutex
+	var problems []string
+	started := 0
+	r := l.reader()
+	r.Now = func() time.Time { return start.Add(time.Duration(clock.Add(1)) * 6 * time.Minute) }
+	r.Refresh = 100 * time.Millisecond
+	r.Report = func(log string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		problems = append(problems, err.Error())
+	}
+	r.Started = func(robertparker.CTLog) {
+		mu.Lock()
+		defer mu.Unlock()
+		started++
+	}
+	more := make([]string, 256)
+	for i := range more {
+		more[i] = fmt.Sprintf("more%d.example", i)
+	}
+	stoppedOnce := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "stopped following") })
+	}
+	restarted := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return started >= 2
+	}
+	got := l.following(t, r, func() {
+		l.add(more...)
+		if !eventually(stoppedOnce) {
+			t.Error("it didn't stop following the log")
+			return
+		}
+		l.locked(func() { delete(l.gone, "/tile/names/001") })
+		// It starts again from the end, so only what's added after that is seen.
+		if !eventually(restarted) {
+			t.Error("it didn't start following the log again")
+			return
+		}
+		l.awaitCheckpoints(3)
+		l.add(more...)
+	}, func(seen []string) bool { return len(seen) >= 256 })
+	if len(got) != 256 || got[0] != "more0.example" {
+		t.Errorf("got %d names", len(got))
+	}
+}
+
+// A log whose interval is over gets no new certificates, so it stops being followed.
+func TestCTStopsFollowingAfterTheInterval(t *testing.T) {
+	l := newFakeLog(t, 256)
+	var late atomic.Bool
+	r := l.reader()
+	r.Now = func() time.Time {
+		if late.Load() {
+			return time.Now().Add(48 * time.Hour)
+		}
+		return time.Now()
+	}
+	r.Report = func(log string, err error) { t.Errorf("%s: %v", log, err) }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Names(ctx, func(robertparker.Sighting) {}) }()
+	l.awaitTail(ctx)
+	late.Store(true)
+	reads := func() (n int) {
+		l.locked(func() { n = l.hits["/checkpoint"] })
+		return n
+	}
+	before := reads()
+	time.Sleep(50 * time.Millisecond)
+	settled := reads()
+	if settled > before+1 {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if now := reads(); now != settled {
+		t.Errorf("still reading the checkpoint: %d times, then %d", settled, now)
+	}
+	cancel()
+	if err := <-done; err != context.Canceled {
+		t.Errorf("got %v", err)
 	}
 }
 

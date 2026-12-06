@@ -5,6 +5,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/mikecb/robertparker"
@@ -233,6 +234,51 @@ func ExampleLevenshtein() {
 	e := robertparker.Levenshtein("δοκιμή.δοκιμή", "δοκιμή.δοκιμή")
 	fmt.Printf("%v %v", d, e)
 	//Output: 1 0
+}
+
+// fullLevenshtein is the textbook edit distance, with the whole table, to check Levenshtein against.
+func fullLevenshtein(s1, s2 string) int {
+	a, b := []rune(s1), []rune(s2)
+	d := make([][]int, len(a)+1)
+	for i := range d {
+		d[i] = make([]int, len(b)+1)
+		d[i][0] = i
+	}
+	for j := range d[0] {
+		d[0][j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			d[i][j] = min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+cost)
+		}
+	}
+	return d[len(a)][len(b)]
+}
+
+func TestLevenshtein(t *testing.T) {
+	letters := []rune("abcdeπσ.-")
+	random := rand.New(rand.NewPCG(1, 2))
+	word := func(n int) string {
+		r := make([]rune, n)
+		for i := range r {
+			r[i] = letters[random.IntN(len(letters))]
+		}
+		return string(r)
+	}
+	pairs := [][2]string{{"", ""}, {"", "abc"}, {"abc", ""}, {"kitten", "sitting"}, {"paypal", "paypa1"}, {"paypal", "apypal"}}
+	for range 2000 {
+		// Up to 100 characters, so some are past what fits on the stack.
+		pairs = append(pairs, [2]string{word(random.IntN(100)), word(random.IntN(100))})
+	}
+	for _, p := range pairs {
+		if got, want := robertparker.Levenshtein(p[0], p[1]), fullLevenshtein(p[0], p[1]); got != want {
+			t.Errorf("Levenshtein(%q, %q) = %d, want %d", p[0], p[1], got, want)
+		}
+	}
 }
 
 // func ExampleEntropy() {
