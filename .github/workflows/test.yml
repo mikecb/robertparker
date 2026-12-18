@@ -53,6 +53,30 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+  fuzz:
+    name: fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # A short search of each target on every change. Raise FUZZTIME locally
+      # for a longer one.
+      - name: Fuzz
+        env:
+          FUZZTIME: 30s
+        run: |
+          for target in $(go test -list '^Fuzz' . | grep '^Fuzz'); do
+            echo "==> $target"
+            go test -run '^$' -fuzz "^${target}\$" -fuzztime "$FUZZTIME" .
+          done
+
   vulnerabilities:
     name: vulnerabilities
     runs-on: ubuntu-latest
