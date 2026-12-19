@@ -92,3 +92,21 @@ jobs:
 
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  passed:
+    # The one check for branch protection to require. It passes only when every
+    # other job in this workflow has, so a new job needs adding to `needs` here
+    # and nothing changing in the repository's settings.
+    name: CI passed
+    needs: [test, fuzz, vulnerabilities]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done
