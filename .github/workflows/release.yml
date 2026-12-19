@@ -6,6 +6,10 @@ name: Release
 #
 # A pull request that changes this file, or a manual run, does everything
 # except the tag check and the publishing: a dry run of the builds.
+#
+# The publish job runs in the `release` environment, so a required reviewer
+# set on it in the repository's settings makes every release wait for a
+# person before anything is signed.
 on:
   push:
     tags: ["v*"]
@@ -21,6 +25,7 @@ jobs:
     name: tag
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,6 +45,7 @@ jobs:
     # Run when the gates passed, and in a dry run, where they are skipped.
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,6 +53,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          # A release is built from the module cache it downloads itself, not
+          # from one an earlier run saved.
+          cache: false
       # Pure Go with no cgo, so one runner builds every platform. -trimpath
       # keeps this machine's paths out of the binaries.
       - name: Build
@@ -83,6 +92,8 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
     permissions:
       contents: write
       # To sign the provenance as this workflow, and to store it.
