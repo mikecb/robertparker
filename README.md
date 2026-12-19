@@ -18,6 +18,22 @@ go install github.com/mikecb/robertparker/cmd/robertparker@latest   # command li
 go get github.com/mikecb/robertparker                               # library
 ```
 
+Or download a binary from a [release](https://github.com/mikecb/robertparker/releases),
+for Linux, macOS or Windows. Every archive carries signed build provenance.
+Before unpacking one, check that it was built in this repository, by the
+release workflow, from that tag:
+
+```
+gh attestation verify robertparker_0.1.0_linux_amd64.tar.gz \
+  --repo mikecb/robertparker \
+  --signer-workflow mikecb/robertparker/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0
+```
+
+To release, push a tag `vX.Y.Z` on master. The Release workflow publishes
+only if the tag is on master, the checks pass on it, every binary builds,
+and the provenance verifies.
+
 ## Command line
 
 Domains come from arguments, a file with `-f`, or stdin. Output is one JSON object per line by default, or columns with `-o text`.

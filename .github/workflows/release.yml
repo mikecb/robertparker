@@ -1,0 +1,124 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish a release. Nothing is published unless
+# the tag points at a commit on master, the checks in test.yml pass on it,
+# every binary builds, and the signed provenance of every archive verifies.
+#
+# A pull request that changes this file, or a manual run, does everything
+# except the tag check and the publishing: a dry run of the builds.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: tag
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag must be on master
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+
+  checks:
+    name: checks
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/test.yml
+
+  build:
+    name: build
+    needs: [tag, checks]
+    # Run when the gates passed, and in a dry run, where they are skipped.
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Pure Go with no cgo, so one runner builds every platform. -trimpath
+      # keeps this machine's paths out of the binaries.
+      - name: Build
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || version=dry-run
+          mkdir dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os="${target%/*}" arch="${target#*/}"
+            name="robertparker_${version}_${os}_${arch}"
+            bin=robertparker; [ "$os" = windows ] && bin=robertparker.exe
+            mkdir "build-$os-$arch"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w" -o "build-$os-$arch/$bin" ./cmd/robertparker
+            cp README.md license.md "build-$os-$arch/"
+            if [ "$os" = windows ]; then
+              (cd "build-$os-$arch" && zip -q "../dist/$name.zip" ./*)
+            else
+              tar -czf "dist/$name.tar.gz" -C "build-$os-$arch" .
+            fi
+          done
+          ls -l dist
+      - name: The binary for this machine must run
+        run: ./build-linux-amd64/robertparker --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # To sign the provenance as this workflow, and to store it.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum robertparker_* | tee SHA256SUMS
+      # Signed provenance for every archive: built in this repository, by
+      # this workflow, from the tagged commit.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: The provenance must verify with the command the README gives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in dist/robertparker_*; do
+            gh attestation verify "$archive" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" \
+              --deny-self-hosted-runners
+          done
+      # Created as a draft and published once the files are attached,
+      # because an immutable release cannot be added to.
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --draft dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
