@@ -8,6 +8,8 @@ on:
   schedule:
     # New vulnerabilities appear without any code changing.
     - cron: "23 6 * * 1"
+  # The release workflow runs these checks on the tagged commit.
+  workflow_call:
 
 permissions:
   contents: read
