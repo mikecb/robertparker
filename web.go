@@ -35,6 +35,7 @@ const (
 	stdTLS         = "RFC 9325"
 	stdBaseline    = "CA/Browser Forum Baseline Requirements"
 	stdPostQuantum = "FIPS 203"
+	stdTransition  = "NIST Cryptographic Algorithm Transition Timelines"
 	stdCT          = "RFC 6962"
 	stdHSTS        = "RFC 6797"
 	stdHeaders     = "OWASP Secure Headers Project"
@@ -344,8 +345,12 @@ func (w *webChecker) checkCertificate(state *tls.ConnectionState, host string) {
 			w.addTLS("tls-key", SeverityFailure, stdTLS, fmt.Sprintf("The certificate has a %d-bit RSA key. Use at least 2048 bits.", key.N.BitLen()))
 		}
 	case *ecdsa.PublicKey:
-		if key.Curve.Params().BitSize < 256 {
-			w.addTLS("tls-key", SeverityFailure, stdTLS, fmt.Sprintf("The certificate has a %d-bit ECDSA key. Use at least 256 bits.", key.Curve.Params().BitSize))
+		// Only a warning for P-256, since it isn't broken, and most ECDSA certificates still use it.
+		switch curve := key.Curve.Params(); {
+		case curve.BitSize < 256:
+			w.addTLS("tls-key", SeverityFailure, stdTLS, fmt.Sprintf("The certificate has a %d-bit ECDSA key. Use at least 384 bits.", curve.BitSize))
+		case curve.BitSize < 384:
+			w.addTLS("tls-key", SeverityWarning, stdTransition, fmt.Sprintf("The certificate has a %s ECDSA key, and NIST has deprecated elliptic curves under 384 bits. Use P-384.", curve.Name))
 		}
 	case ed25519.PublicKey:
 	default:

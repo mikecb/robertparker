@@ -83,7 +83,7 @@ func (ca *testCA) issue(t *testing.T, o certOptions) tls.Certificate {
 		o.notAfter = o.notBefore.AddDate(0, 0, 90)
 	}
 	if o.key == nil {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,6 +221,10 @@ func TestWebChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		site testSite
@@ -245,6 +249,7 @@ func TestWebChecks(t *testing.T) {
 		{"over the lifetime limit", testSite{cert: issue(certOptions{notBefore: webNow.AddDate(0, 0, -30), notAfter: webNow.AddDate(0, 0, 171)})}, []string{"failure tls-lifetime"}},
 		{"old rules for old certificates", testSite{cert: issue(certOptions{notBefore: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), notAfter: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)})}, []string{}},
 		{"weak key", testSite{cert: issue(certOptions{key: rsa1024})}, []string{"failure tls-key"}},
+		{"P-256 key", testSite{cert: issue(certOptions{key: p256})}, []string{"warning tls-key"}},
 		{"no transparency", testSite{cert: issue(certOptions{noSCT: true})}, []string{"warning tls-transparency"}},
 		{
 			"TLS 1.2",
