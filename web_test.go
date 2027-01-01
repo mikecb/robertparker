@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -225,6 +226,10 @@ func TestWebChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, ed25519Key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
 		site testSite
@@ -250,6 +255,7 @@ func TestWebChecks(t *testing.T) {
 		{"old rules for old certificates", testSite{cert: issue(certOptions{notBefore: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), notAfter: time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)})}, []string{}},
 		{"weak key", testSite{cert: issue(certOptions{key: rsa1024})}, []string{"failure tls-key"}},
 		{"P-256 key", testSite{cert: issue(certOptions{key: p256})}, []string{"warning tls-key"}},
+		{"Ed25519 key", testSite{cert: issue(certOptions{key: ed25519Key})}, []string{"warning tls-key"}},
 		{"no transparency", testSite{cert: issue(certOptions{noSCT: true})}, []string{"warning tls-transparency"}},
 		{
 			"TLS 1.2",

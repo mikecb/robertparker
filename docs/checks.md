@@ -50,14 +50,14 @@ An area that doesn't apply, like `web` on a domain with no web server, gets no g
 | `dnssec-signature` | RFC 4034 | Each name server serves validly signed keys and SOA, in date |
 | `dnssec-expiry` | RFC 4034 | Signatures have at least a tenth of their lifetime left |
 | `dnssec-ds-digest` | RFC 9904 | DS records use SHA-256 or better |
-| `dnssec-algorithm` | RFC 9904, NIST | Keys don't use a deprecated algorithm, like RSA/SHA-1, or ECDSA P-256 |
+| `dnssec-algorithm` | RFC 9904, NIST | Keys don't use a deprecated algorithm, like RSA/SHA-1, ECDSA P-256, or Ed25519 |
 
 Things worth knowing:
 
 - **Name servers are asked directly**, as well as through the resolver, since a resolver hides a broken server while another works. If none can be reached, that's more likely the network than the domain, so the area gets no grade. Servers at private or loopback addresses are never queried.
 - **Dangling CNAMEs** hand the name to whoever claims the target next. It's a failure if anyone can claim it (the target's domain isn't registered, or it's on a service like Azure), a warning for other providers, and information under the domain itself. Only about 30 common subdomains are looked at, and targets that resolve to a "site not found" page aren't caught.
 - **DNSSEC never earns credit.** A zone gets the same grade signed or unsigned, and only loses marks for broken or weak signing, since a mistake there takes the domain offline. Signatures are validated here from the root's trust anchors, for each name server. If every server has a problem it's a failure, and if only some do it's a warning. Only the keys and SOA are validated, not every record or denial-of-existence proofs. Ed448 can't be verified in Go, so it's reported as unchecked.
-- **ECDSA P-256 (algorithm 13) is a warning**, since NIST's Cryptographic Algorithm Transition Timelines (December 2026) deprecate elliptic curves under 384 bits. RFC 9904 still recommends it, so the finding names NIST as its source. Ed25519 isn't flagged.
+- **ECDSA P-256 and Ed25519 (algorithms 13 and 15) are warnings**, since NIST's Cryptographic Algorithm Transition Timelines (December 2026) deprecate elliptic curves under 384 bits. RFC 9904 still recommends them, so the finding names NIST as its source.
 - **It's about 45 queries a domain**, so the default `-rate` checks about 2 domains a second.
 
 ## Email
@@ -111,7 +111,7 @@ A parked domain is one with no mail servers whose SPF authorizes no senders. DAN
 | `tls-hostname` | The certificate is valid for the host |
 | `tls-chain` | The certificate chains to a trusted root |
 | `tls-lifetime` | Within the CA/Browser Forum limit for its issue date |
-| `tls-key` | RSA of at least 2048 bits, or ECDSA of at least 384. P-256 is a warning |
+| `tls-key` | RSA of at least 2048 bits, or ECDSA of at least 384. P-256 and Ed25519 are warnings |
 | `tls-signature` | No SHA-1 or MD5 signature |
 | `tls-transparency` | Has Certificate Transparency timestamps |
 | `web-https` | The site serves HTTPS |
@@ -129,7 +129,7 @@ A parked domain is one with no mail servers whose SPF authorizes no senders. DAN
 
 A normal connection only shows the best a server offers, so old protocols it also accepts won't show here. HSTS preload lists aren't consulted.
 
-A P-256 certificate key is a warning rather than a failure, since it isn't broken and most ECDSA certificates use one. It comes from NIST's Cryptographic Algorithm Transition Timelines (December 2026), which deprecate elliptic curves under 384 bits. Only the site's own certificate is checked, not the CA's.
+A P-256 or Ed25519 certificate key is a warning rather than a failure, since neither is broken and most ECDSA certificates use P-256. It comes from NIST's Cryptographic Algorithm Transition Timelines (December 2026), which deprecate elliptic curves under 384 bits. Only the site's own certificate is checked, not the CA's.
 
 ## Probing TLS
 

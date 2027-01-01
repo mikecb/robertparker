@@ -345,7 +345,8 @@ func (w *webChecker) checkCertificate(state *tls.ConnectionState, host string) {
 			w.addTLS("tls-key", SeverityFailure, stdTLS, fmt.Sprintf("The certificate has a %d-bit RSA key. Use at least 2048 bits.", key.N.BitLen()))
 		}
 	case *ecdsa.PublicKey:
-		// Only a warning for P-256, since it isn't broken, and most ECDSA certificates still use it.
+		// Only a warning for P-256, and for Ed25519 below, since they aren't broken, and most ECDSA certificates still use
+		// P-256.
 		switch curve := key.Curve.Params(); {
 		case curve.BitSize < 256:
 			w.addTLS("tls-key", SeverityFailure, stdTLS, fmt.Sprintf("The certificate has a %d-bit ECDSA key. Use at least 384 bits.", curve.BitSize))
@@ -353,6 +354,7 @@ func (w *webChecker) checkCertificate(state *tls.ConnectionState, host string) {
 			w.addTLS("tls-key", SeverityWarning, stdTransition, fmt.Sprintf("The certificate has a %s ECDSA key, and NIST has deprecated elliptic curves under 384 bits. Use P-384.", curve.Name))
 		}
 	case ed25519.PublicKey:
+		w.addTLS("tls-key", SeverityWarning, stdTransition, "The certificate has an Ed25519 key, and NIST has deprecated elliptic curves under 384 bits. Use P-384.")
 	default:
 		w.addTLS("tls-key", SeverityWarning, stdTLS, fmt.Sprintf("The certificate has an unusual key type, %s.", leaf.PublicKeyAlgorithm))
 	}

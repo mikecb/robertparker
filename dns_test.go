@@ -287,6 +287,7 @@ func TestDNSSECProblems(t *testing.T) {
 	key := newTestKey(t, 14, entryFlags)
 	oldKey := newTestKey(t, 5, entryFlags)
 	p256Key := newTestKey(t, 13, entryFlags)
+	ed25519Key := newTestKey(t, 15, entryFlags)
 	other := dsFor([]byte("a different key"), 14, false)
 	wrongTag := dsFor(key.data, 14, false)
 	wrongTag.Data = slices.Concat([]byte{wrongTag.Data[0] ^ 1}, wrongTag.Data[1:])
@@ -310,6 +311,7 @@ func TestDNSSECProblems(t *testing.T) {
 		{"SHA-1 digest beside SHA-256", list(dsFor(key.data, 14, true), dsFor(key.data, 14, false)), key, "dnssec-status", robertparker.SeverityInfo, "A"},
 		{"deprecated algorithm", list(dsFor(oldKey.data, 5, false)), oldKey, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
 		{"P-256", list(dsFor(p256Key.data, 13, false)), p256Key, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
+		{"Ed25519", list(dsFor(ed25519Key.data, 15, false)), ed25519Key, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
 		{"P-384", list(dsFor(key.data, 14, false)), key, "dnssec-algorithm", "", "A"},
 	}
 	for _, tt := range tests {
