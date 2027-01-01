@@ -352,7 +352,7 @@ func TestDNSSECSignatures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			key, other := newTestKey(t, 13, entryFlags), newTestKey(t, 13, zoneKeyFlag)
+			key, other := newTestKey(t, 14, entryFlags), newTestKey(t, 14, zoneKeyFlag)
 			zone := healthyZone()
 			signZone(zone, key)
 			tt.change(zone, key, other)
@@ -395,7 +395,7 @@ func TestDNSSECKeysThatCantBeChecked(t *testing.T) {
 
 // One server with old signatures is what a resolver's cache hides, so each one is asked.
 func TestDNSSECEachNameServerIsChecked(t *testing.T) {
-	key := newTestKey(t, 13, entryFlags)
+	key := newTestKey(t, 14, entryFlags)
 	zone := healthyZone()
 	signZone(zone, key)
 	stale := signedSOA(zone, key, expired())
@@ -476,7 +476,7 @@ func TestDNSSECEachNameServerIsChecked(t *testing.T) {
 // A server that can't be reached from here says nothing about the zone.
 func TestDNSSECSkipsServersOutOfReach(t *testing.T) {
 	zone := healthyZone()
-	signZone(zone, newTestKey(t, 13, entryFlags))
+	signZone(zone, newTestKey(t, 14, entryFlags))
 	zone[zoneNS] = nsAt("ns1.example.net.")
 	delete(zone, "ns1.example.net. TypeA")
 	n := healthyInternet()
@@ -497,9 +497,9 @@ type signedTree struct {
 
 func newTree(t *testing.T) *signedTree {
 	tree := &signedTree{
-		root:    newTestKey(t, 13, entryFlags),
-		com:     newTestKey(t, 13, entryFlags),
-		key:     newTestKey(t, 13, entryFlags),
+		root:    newTestKey(t, 14, entryFlags),
+		com:     newTestKey(t, 14, entryFlags),
+		key:     newTestKey(t, 14, entryFlags),
 		answers: healthyZone(),
 	}
 	signZone(tree.answers, tree.key)

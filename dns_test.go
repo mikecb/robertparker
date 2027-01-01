@@ -267,7 +267,7 @@ func TestDNSSECEarnsNoCredit(t *testing.T) {
 		return zone
 	}
 	unsigned, signed := flawed(), flawed()
-	signZone(signed, newTestKey(t, 13, entryFlags))
+	signZone(signed, newTestKey(t, 14, entryFlags))
 
 	for zone, want := range map[*map[string][]dnsmessage.ResourceBody]string{&unsigned: "B", &signed: "B"} {
 		d, err := checkDNS(t, &dnsServer{answers: *zone})
@@ -284,10 +284,12 @@ func TestDNSSECEarnsNoCredit(t *testing.T) {
 }
 
 func TestDNSSECProblems(t *testing.T) {
-	key := newTestKey(t, 13, entryFlags)
+	key := newTestKey(t, 14, entryFlags)
 	oldKey := newTestKey(t, 5, entryFlags)
-	other := dsFor([]byte("a different key"), 13, false)
-	wrongTag := dsFor(key.data, 13, false)
+	p256Key := newTestKey(t, 13, entryFlags)
+	ed25519Key := newTestKey(t, 15, entryFlags)
+	other := dsFor([]byte("a different key"), 14, false)
+	wrongTag := dsFor(key.data, 14, false)
 	wrongTag.Data = slices.Concat([]byte{wrongTag.Data[0] ^ 1}, wrongTag.Data[1:])
 	// A rollover publishes the new DS beside the old one, and that's fine as long as one matches.
 	list := func(k ...dnsmessage.ResourceBody) []dnsmessage.ResourceBody { return k }
@@ -301,13 +303,16 @@ func TestDNSSECProblems(t *testing.T) {
 		grade    string
 	}{
 		{"keys with no DS", nil, key, "dnssec-status", robertparker.SeverityInfo, "A"},
-		{"DS with no keys", list(dsFor(key.data, 13, false)), nil, "dnssec-chain", robertparker.SeverityFailure, "D"},
+		{"DS with no keys", list(dsFor(key.data, 14, false)), nil, "dnssec-chain", robertparker.SeverityFailure, "D"},
 		{"DS that matches no key", list(other), key, "dnssec-chain", robertparker.SeverityFailure, "D"},
 		{"DS with the right digest and the wrong key tag", list(wrongTag), key, "dnssec-chain", robertparker.SeverityFailure, "D"},
-		{"one DS of two matches", list(other, dsFor(key.data, 13, false)), key, "dnssec-status", robertparker.SeverityInfo, "A"},
-		{"SHA-1 digest", list(dsFor(key.data, 13, true)), key, "dnssec-ds-digest", robertparker.SeverityWarning, "A"},
-		{"SHA-1 digest beside SHA-256", list(dsFor(key.data, 13, true), dsFor(key.data, 13, false)), key, "dnssec-status", robertparker.SeverityInfo, "A"},
+		{"one DS of two matches", list(other, dsFor(key.data, 14, false)), key, "dnssec-status", robertparker.SeverityInfo, "A"},
+		{"SHA-1 digest", list(dsFor(key.data, 14, true)), key, "dnssec-ds-digest", robertparker.SeverityWarning, "A"},
+		{"SHA-1 digest beside SHA-256", list(dsFor(key.data, 14, true), dsFor(key.data, 14, false)), key, "dnssec-status", robertparker.SeverityInfo, "A"},
 		{"deprecated algorithm", list(dsFor(oldKey.data, 5, false)), oldKey, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
+		{"P-256", list(dsFor(p256Key.data, 13, false)), p256Key, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
+		{"Ed25519", list(dsFor(ed25519Key.data, 15, false)), ed25519Key, "dnssec-algorithm", robertparker.SeverityWarning, "A"},
+		{"P-384", list(dsFor(key.data, 14, false)), key, "dnssec-algorithm", "", "A"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

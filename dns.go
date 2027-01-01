@@ -477,6 +477,15 @@ func (c *dnsChecker) checkDNSSEC(ctx context.Context, servers []nameServer) erro
 			c.add("dnssec-algorithm", SeverityWarning, rfcDNSSECAlgs, fmt.Sprintf("Signs with %s, which is deprecated.", name))
 		}
 	}
+	// RFC 9904 still recommends these, so the finding says whose advice it is.
+	for _, curve := range []struct {
+		algorithm int
+		name      string
+	}{{dnssecAlgorithmP256, "ECDSA P-256"}, {dnssecAlgorithmEd25519, "Ed25519"}} {
+		if algorithms[curve.algorithm] {
+			c.add("dnssec-algorithm", SeverityWarning, stdTransition, fmt.Sprintf("Signs with %s, and NIST has deprecated elliptic curves under 384 bits.", curve.name))
+		}
+	}
 	err = c.checkChain(ctx)
 	if matched {
 		return errors.Join(err, c.checkSignatures(ctx, servers, delegation))
